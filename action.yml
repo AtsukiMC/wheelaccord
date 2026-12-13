@@ -1,0 +1,25 @@
+name: Wheel Accord
+description: Check whether Python wheels of a single release agree on dependencies, extras and Python support
+author: AtsukiMC
+branding:
+  icon: layers
+  color: blue
+inputs:
+  path:
+    description: Directory containing the wheels of one release (non-recursive)
+    default: dist
+outputs:
+  status:
+    description: "agree, differ or error"
+    value: ${{ steps.compare.outputs.status }}
+  report:
+    description: Absolute path to the JSON report on this runner, when the check completed
+    value: ${{ steps.compare.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - id: compare
+      shell: bash
+      env:
+        WHEELACCORD_PATH: ${{ inputs.path }}
+      run: python -I -S "$GITHUB_ACTION_PATH/tools/action.py"

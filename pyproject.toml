@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wheelaccord"
+dynamic = ["version"]
+description = "Check if wheels of one Python release agree on dependencies, extras and Python support."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "AtsukiMC"}]
+dependencies = ["packaging>=26.3"]
+keywords = ["wheel", "packaging", "lockfile", "metadata", "pypi"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.urls]
+Repository = "https://github.com/AtsukiMC/wheelaccord"
+Issues = "https://github.com/AtsukiMC/wheelaccord/issues"
+
+[project.scripts]
+wheelaccord = "wheelaccord.cli:main"
+
+[tool.hatch.version]
+path = "src/wheelaccord/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wheelaccord"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src", "/tests", "/examples", "/tools", "/study", "/docs",
+  "/README.md", "/README.ja.md", "/CONTRIBUTING.md", "/SECURITY.md",
+  "/LICENSE", "/pyproject.toml",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src"]
+
+# A runner can start the standalone Action on an older interpreter. Its
+# bootstrap must parse there and explain the 3.10 floor before any imports.
+[tool.ruff.per-file-target-version]
+"tools/action.py" = "py39"
