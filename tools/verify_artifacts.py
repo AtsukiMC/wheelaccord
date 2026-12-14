@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+from datetime import date
 from email.parser import BytesHeaderParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,10 +20,10 @@ from zipfile import BadZipFile, ZipFile
 
 from jsonschema import Draft202012Validator
 
-from wheelaccord import __version__
+from wheelaccord import __version__, bundle
 from wheelaccord.compare import Report, compare
 from wheelaccord.local import read_wheels
-from wheelaccord.render import html_report, json_report
+from wheelaccord.render import html_report, json_report, standalone_html
 
 ROOT = Path(__file__).resolve().parents[1]
 STEM = f"wheelaccord-{__version__}"
@@ -69,7 +70,15 @@ def verify_dist(dist: Path, required: set[Path]) -> None:
 
 def package_files() -> dict[str, Path]:
     package = ROOT / "src" / "wheelaccord"
-    assets = ("py.typed", "viewer/index.html", "viewer/report.js", "viewer/style.css")
+    assets = (
+        "py.typed",
+        "viewer/index.html",
+        "viewer/report.js",
+        "viewer/style.css",
+        "finder/index.html",
+        "finder/finder.js",
+        "finder/style.css",
+    )
     paths = [*package.glob("[a-z_]*.py"), *(package / name for name in assets)]
     return {source.relative_to(ROOT / "src").as_posix(): source for source in paths}
 
@@ -248,6 +257,40 @@ def verify_preview(app: Path, directory: Path, release: Report) -> None:
     )
 
 
+def verify_tools(app: Path, cases: Path) -> None:
+    """Run the new commands without a site-packages directory or network."""
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        command = [sys.executable, "-I", "-S", str(app)]
+        source = root / "requirements.txt"
+        source.write_bytes(b"demo==1.0\n")
+        pins = subprocess.check_output(
+            [*command, "pins", source, "--preview", "-f", "json"], timeout=15
+        )
+        require(json.loads(pins)["selected"] == ["demo==1.0"], "Incorrect zipapp pin preview")
+        proposal = subprocess.check_output([*command, "fix", cases / "broken/dist"], timeout=15)
+        require(
+            b"sys_platform == 'linux'" in proposal and b"sys_platform == 'win32'" in proposal,
+            "Missing marker in zipapp proposal",
+        )
+        project = {
+            "name": "demo",
+            "meta": {"api-version": "1.1"},
+            "files": [{"filename": "demo-1.0-py3-none-any.whl"}],
+        }
+        (root / "demo.json").write_bytes(json.dumps(project).encode())
+        html = root / "finder.html"
+        subprocess.check_output(
+            [*command, "bundle", "--index", root, "--as-of", "2026-12-13", "-o", html],
+            timeout=15,
+        )
+        data = bundle.snapshot(root, date(2026, 12, 13))
+        require(
+            html.read_bytes() == standalone_html(data, finder=True).encode(),
+            "Zipapp finder differs",
+        )
+
+
 def verify_zipapp(path: Path, cases: Path, wheel: Path, dependency: Path) -> None:
     with TemporaryDirectory() as folder:
         rebuilt = Path(folder) / "wheelaccord.pyz"
@@ -285,6 +328,7 @@ def verify_zipapp(path: Path, cases: Path, wheel: Path, dependency: Path) -> Non
         [sys.executable, "-I", "-S", str(path), "--version"], timeout=15
     )
     require(version.decode().strip() == f"wheelaccord {__version__}", "Wrong zipapp version")
+    verify_tools(path, cases)
 
     schema = json.loads((ROOT / "docs" / "report.schema.json").read_bytes())
     Draft202012Validator.check_schema(schema)

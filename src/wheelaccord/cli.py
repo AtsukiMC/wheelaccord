@@ -7,9 +7,10 @@ import json
 import os
 import sys
 from dataclasses import asdict
+from datetime import date
 from pathlib import Path
 
-from . import __version__
+from . import __version__, bundle
 from .compare import compare
 from .compat import TARGETS, Compatibility, find
 from .local import read_wheels
@@ -75,6 +76,21 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     pins.add_argument("-o", "--output", type=_path, metavar="FILE", help="write new requirements")
     pins.add_argument(
         "-f", "--format", choices=("text", "json"), default="text", help="stdout format"
+    )
+
+    share = commands.add_parser(
+        "bundle",
+        allow_abbrev=False,
+        help="build a standalone HTML wheel finder for your projects",
+        epilog="Queries become the example in the HTML. Review names and versions before sharing.",
+    )
+    share.add_argument("queries", nargs="*", metavar="NAME[==VERSION]", help="public projects")
+    source = share.add_mutually_exclusive_group(required=True)
+    source.add_argument("--fetch", action="store_true", help="look up 1-25 projects on PyPI")
+    source.add_argument("--index", type=_path, metavar="DIR", help="offline PROJECT.json directory")
+    share.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD", help="index date")
+    share.add_argument(
+        "-o", "--output", type=_path, required=True, metavar="FILE", help="new HTML file"
     )
 
     check = commands.add_parser("check", help="inspect local wheels offline")
@@ -213,6 +229,13 @@ def _write(content: str, path: Path | None) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
+        if args.command == "bundle":
+            _output_format(args.output, "html")
+            summary = bundle.build(
+                args.output, args.queries, directory=args.index, as_of=args.as_of
+            )
+            _write(summary, None)
+            return 0
         if args.command == "fix":
             inputs = read_wheels(args.paths, recursive=args.recursive)
             proposal = repair(compare(inputs), project=args.project, output=args.output)
