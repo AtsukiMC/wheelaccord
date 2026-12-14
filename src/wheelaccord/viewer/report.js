@@ -1,10 +1,15 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const reports = JSON.parse($("data").textContent);
-const palette = ["#14677c", "#bb4f24", "#70509a", "#387644", "#966c18", "#3e4c85"];
+const data = JSON.parse($("data").textContent);
+const locked = data.source === "uv.lock";
+const reports = locked ? data.reports : data;
+const differences = reports.filter(item => item.status === "differ");
+const initial = (locked && differences[0]) || reports[0];
 let report;
 let rows;
+let addressTimer;
+let lastSelection = -Infinity;
 
 function node(tag, text, className) {
   const item = document.createElement(tag);
@@ -20,7 +25,93 @@ function svg(tag, attrs) {
 }
 
 const pin = record => record.project + "==" + record.version;
-const color = id => palette[(Number(id.slice(1)) - 1) % palette.length];
+const fromAddress = () => reports.find(item => pin(item) === location.hash.slice(1)) || initial;
+const color = id => "var(--group-" + ((Number(id.slice(1)) - 1) % 6 + 1) + ")";
+const searchable = value => value.toLowerCase().replace(/[-_.]+/g, "-");
+
+function showReleases() {
+  const query = searchable($("release-search").value.trim()).split(/\s+/);
+  const status = $("result-filter").value;
+  const list = document.createDocumentFragment();
+  let count = 0;
+  for (const item of reports) {
+    if (status && item.status !== status) continue;
+    const key = searchable(pin(item));
+    if (!query.every(word => key.includes(word))) continue;
+    const button = node("button");
+    if (item === report) button.setAttribute("aria-current", "true");
+    button.append(node("code", pin(item)), node("span", item.wheel_count + " wheels"),
+      node("strong", item.status === "agree" ? "Agree" : "Differ", item.status));
+    button.addEventListener("click", () => chooseRelease(item));
+    list.append(button);
+    count++;
+  }
+  if (!count) list.append(node("p", "No matching releases. Try a different name or result."));
+  $("release-list").replaceChildren(list);
+  $("release-list").scrollTop = 0;
+  $("release-count").textContent = count + " of " + reports.length + " releases";
+}
+
+function chooseRelease(item) {
+  $("release-browser").close();
+  if (item !== report) {
+    showReport(item);
+    // Group rapid selections into one history entry. Excessive navigation
+    // can also prevent browsers from starting a JSON download.
+    const now = performance.now();
+    clearTimeout(addressTimer);
+    if (now - lastSelection < 350) addressTimer = setTimeout(updateAddress, 350);
+    else updateAddress();
+    lastSelection = now;
+  }
+  $("title").focus({ preventScroll: true });
+}
+
+function updateAddress() {
+  try {
+    // Avoid queuing a hashchange for our own update. An older event could
+    // otherwise roll back a newer selection before it reaches the address.
+    const fragment = "#" + pin(report);
+    if (location.hash !== fragment) history.pushState(null, "", fragment);
+  } catch (error) {
+    if (error.name !== "SecurityError") throw error;
+  }
+  $("history-note").hidden = fromAddress() === report;
+}
+
+function setupBrowser() {
+  if (reports.length < 2) return;
+  $("chooser").hidden = false;
+  $("browse-count").textContent = "Browse " + reports.length + " releases";
+  $("result-filter").add(new Option("All results", ""));
+  $("result-filter").add(new Option("Differ (" + differences.length + ")", "differ"));
+  $("result-filter").add(new Option("Agree (" + (reports.length - differences.length) + ")", "agree"));
+  $("chooser").addEventListener("click", () => {
+    $("release-search").value = "";
+    $("result-filter").value = "";
+    showReleases();
+    $("release-browser").showModal();
+    $("release-search").focus();
+  });
+  $("close").addEventListener("click", () => $("release-browser").close());
+  $("release-search").addEventListener("input", showReleases);
+  $("result-filter").addEventListener("change", showReleases);
+  $("release-search").addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    const first = $("release-list").querySelector("button");
+    if (event.key === "Enter") first?.click();
+    if (event.key === "ArrowDown" && first) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  $("release-list").addEventListener("keydown", event => {
+    if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === "ArrowDown") event.target.nextElementSibling?.focus();
+    else (event.target.previousElementSibling || $("release-search")).focus();
+  });
+}
 
 function groupLabel(id) {
   const label = node("span", id, "group");
@@ -30,13 +121,16 @@ function groupLabel(id) {
   return label;
 }
 
-function platform(wheel) {
-  const tag = wheel.filename.split("-").pop();
+function platform(tag) {
   if (tag.startsWith("macosx")) return "macOS";
   if (tag.startsWith("win")) return "Windows";
-  if (tag.includes("linux")) return "Linux";
-  if (tag === "any.whl") return "Any platform";
+  if (/^(manylinux|musllinux|linux_)/.test(tag)) return "Linux";
+  if (tag === "any") return "Any platform";
   return "Other";
+}
+
+function platforms(wheel) {
+  return wheel.filename.slice(0, -4).toLowerCase().split("-").pop().split(".").map(platform);
 }
 
 function distribution() {
@@ -57,7 +151,7 @@ function distribution() {
       }));
       index += stride;
     }
-    const kinds = [...new Set(group.wheels.map(platform))].sort().join(", ");
+    const kinds = [...new Set(group.wheels.flatMap(platforms))].sort().join(", ");
     const button = node("button");
     button.title = "Show files in " + group.id;
     button.append(groupLabel(group.id), node("span", kinds), node("b", count));
@@ -96,7 +190,10 @@ function declarations() {
 function showMatrix() {
   const ids = report.groups.map(group => group.id);
   const compact = ids.length > 8;
-  const visible = rows.filter(row => !$("changed").checked || row.groups.size !== ids.length);
+  const query = searchable($("declaration-search").value.trim());
+  const visible = rows.filter(row =>
+    (!$("changed").checked || row.groups.size !== ids.length) &&
+    (!query || searchable(row.field + " " + row.value).includes(query)));
   const table = node("table");
   const heading = table.createTHead().insertRow();
   heading.append(node("th", "Metadata field"));
@@ -124,8 +221,9 @@ function showMatrix() {
       row.append(cell);
     }
   }
-  if (rows.length) $("matrix").replaceChildren(table);
-  else $("matrix").replaceChildren(node("p", "No declarations in these three fields."));
+  if (visible.length) $("matrix").replaceChildren(table);
+  else $("matrix").replaceChildren(node("p", rows.length
+    ? "No declarations match these filters." : "No declarations in these three fields."));
   $("matrix-count").textContent = visible.length + " of " + rows.length + " declarations" +
     (compact ? " · Groups listed where present" : " · ✓ Declared    — Absent");
 }
@@ -141,8 +239,8 @@ function showExample() {
           "Other metadata and wheel contents can still differ."));
     } else {
       target.append(node("p", "The declarations differ."),
-        node("p", "The sampled environments did not expose a change. " +
-          "This does not establish equivalence. Review the differing fields."));
+        node("p", "No marker example is available. The sampled environments may not " +
+          "cover these wheels or reveal a change. Review the differing fields."));
     }
     return;
   }
@@ -196,13 +294,12 @@ function showFiles() {
   $("file-count").textContent = count + " / " + report.wheel_count;
 }
 
-function showReport() {
-  report = reports.find(item => pin(item) === location.hash.slice(1)) || reports[0];
-  $("release").value = pin(report);
+function showReport(item) {
+  report = item;
   document.title = pin(report) + " · Wheel Accord";
   const equal = report.status === "agree";
   const pypi = report.source === "pypi";
-  $("source").textContent = pypi ? "PyPI release" : "Local build";
+  $("source").textContent = locked ? "uv.lock · PyPI wheels" : pypi ? "PyPI release" : "Local build";
   $("title").replaceChildren(report.project + " ", node("span", report.version));
   $("verdict").replaceChildren(
     node("strong", equal ? "Declarations agree." : "Declarations differ.", report.status),
@@ -211,8 +308,9 @@ function showReport() {
   const hashes = new Set(report.groups.flatMap(group =>
     group.wheels.map(wheel => wheel.metadata_sha256))).size;
   const hashCount = hashes + " distinct METADATA hash" + (hashes > 1 ? "es" : "") + ". ";
-  $("note").textContent = hashCount + (pypi ?
-    "Non-yanked wheels on PyPI. One metadata file verified per advertised SHA-256." :
+  $("note").textContent = hashCount + (locked ?
+    "Only wheels in uv.lock. Wheel hashes matched the PyPI index. One metadata file verified per advertised SHA-256." :
+    pypi ? "Non-yanked wheels on PyPI. One metadata file verified per advertised SHA-256." :
     "Based on local files. No packages were installed or uploaded.");
   $("filter").hidden = equal;
   $("changed").checked = !equal;
@@ -224,6 +322,8 @@ function showReport() {
   report.examples.forEach((item, index) => $("example").add(new Option(item.target_group, index)));
   $("impact-title").textContent = equal ? "Checks" : "Marker example";
   rows = declarations();
+  $("find-declaration").hidden = rows.length <= 8;
+  $("declaration-search").value = "";
   distribution();
   showMatrix();
   showExample();
@@ -231,22 +331,34 @@ function showReport() {
   for (const name of ["legend", "matrix"]) $(name).scrollTo(0, 0);
 }
 
-$("chooser").hidden = reports.length < 2;
-for (const item of reports) {
-  $("release").add(new Option(pin(item) + " · " + item.status, pin(item)));
+if (locked) {
+  const total = reports.length;
+  const summary = differences.length + " of " + total + " locked release" +
+    (total === 1 ? "" : "s") + " with differences. ";
+  $("lock-note").prepend(node("strong", summary, data.status));
+  $("save").title = "Save the complete uv.lock comparison";
 }
-$("release").addEventListener("change", () => { location.hash = $("release").value; });
-window.addEventListener("hashchange", showReport);
+setupBrowser();
+window.addEventListener("hashchange", () => {
+  clearTimeout(addressTimer);
+  $("history-note").hidden = true;
+  if (fromAddress() === report) return;
+  if ($("release-browser").open) $("release-browser").close();
+  showReport(fromAddress());
+  $("title").focus({ preventScroll: true });
+});
 $("changed").addEventListener("change", showMatrix);
+$("declaration-search").addEventListener("input", showMatrix);
 $("example").addEventListener("change", showExample);
 $("group").addEventListener("change", showFiles);
 $("search").addEventListener("input", showFiles);
 $("save").addEventListener("click", () => {
-  const data = new Blob([JSON.stringify(report, null, 2) + "\n"], { type: "application/json" });
+  // A lock can cover only a subset of a PyPI release. Preserve its scope.
+  const download = new Blob([JSON.stringify(locked ? data : report, null, 2) + "\n"], { type: "application/json" });
   const link = node("a");
-  link.href = URL.createObjectURL(data);
-  link.download = report.project + "-" + report.version + ".wheelaccord.json";
+  link.href = URL.createObjectURL(download);
+  link.download = locked ? "uv.lock.wheelaccord.json" : report.project + "-" + report.version + ".wheelaccord.json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 });
-showReport();
+showReport(fromAddress());

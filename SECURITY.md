@@ -12,10 +12,20 @@ Use a public issue for routine comparison questions.
   packages, runs a build backend or extracts their files. Use a disposable,
   unprivileged job with resource limits for untrusted inputs. Archive parsing
   is not a sandbox. Do not give that job release credentials.
+  Restrict recursive checks to a controlled directory of finished builds.
+  The reader skips directory links during traversal and rejects symlink
+  wheels. Do not allow another process to replace inputs during a check.
 * The PyPI command sends the requested project name to PyPI and retrieves
   metadata from `files.pythonhosted.org`. The index supplies the expected
   SHA-256. This verifies consistency with the index. It does not authenticate
   the author, compare every sidecar against its wheel, or verify code safety.
+* `lock --preview` selects public multi-wheel projects offline. Review the
+  names before `--fetch`, which contacts PyPI for every selected project.
+  A lockfile author controls the names marked as public. The reader never
+  follows a lockfile URL and does not send the whole lockfile. It compares
+  archive digests to the public index without reading archive contents.
+  Skip counts can still reveal details about a project. See the
+  [lockfile scope](docs/lockfile.md#scope-and-privacy).
 * Reports can expose names of private projects, filenames, versions,
   dependencies, marker strings and hashes. Direct dependency URLs are hashed.
   Review reports and error output before publishing. Local HTML reports have

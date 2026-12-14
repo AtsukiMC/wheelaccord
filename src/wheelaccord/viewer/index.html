@@ -19,9 +19,12 @@
         </svg>Wheel Accord
       </a>
       <div class="tools">
-        <label id="chooser" hidden><span class="visually-hidden">Release</span>
-          <select id="release"></select>
-        </label>
+        <button id="chooser" hidden aria-haspopup="dialog" aria-controls="release-browser">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+            <circle cx="8" cy="8" r="5.8"/><path d="m12.5 12.5 5 5"/>
+          </svg>
+          <span id="browse-count"></span>
+        </button>
         <button id="save">
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
             <path d="M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5"/>
@@ -31,12 +34,34 @@
       </div>
     </div>
   </header>
+  <dialog id="release-browser" aria-labelledby="releases-title">
+    <div class="heading">
+      <h2 id="releases-title">Find a release</h2>
+      <button id="close" aria-label="Close release browser">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.7">
+          <path d="m2 2 12 12M14 2 2 14"/>
+        </svg>
+      </button>
+    </div>
+    <div class="tools">
+      <label><span class="visually-hidden">Project or version</span>
+        <input type="search" id="release-search" autocomplete="off" placeholder="Project or version" autofocus>
+      </label>
+      <label><span class="visually-hidden">Comparison result</span>
+        <select id="result-filter"></select>
+      </label>
+    </div>
+    <p id="release-count" class="caption" aria-live="polite"></p>
+    <div id="release-list"></div>
+  </dialog>
   <noscript>This report needs JavaScript to display the embedded data. The CLI also exports text, Markdown and JSON.</noscript>
   <main class="wrap">
+    <p id="history-note" class="caption" role="status" hidden>The browser did not update the address. The current link may open a different release.</p>
+    <p id="lock-note" class="caption"><!-- LOCK --></p>
     <section class="overview" aria-labelledby="title">
       <div aria-live="polite">
         <div class="label" id="source"></div>
-        <h1 id="title"></h1>
+        <h1 id="title" tabindex="-1"></h1>
         <p id="verdict"></p>
       </div>
       <div class="distribution">
@@ -50,6 +75,9 @@
           <h2 id="declarations-title">Declarations</h2>
           <label id="filter" hidden><input type="checkbox" id="changed" checked> Differences only</label>
         </div>
+        <label id="find-declaration" hidden><span class="visually-hidden">Filter declarations</span>
+          <input id="declaration-search" type="search" autocomplete="off" placeholder="Filter declarations">
+        </label>
         <div id="matrix" tabindex="0" role="region" aria-label="Declarations by group"></div>
         <p class="caption" id="matrix-count" aria-live="polite"></p>
       </section>

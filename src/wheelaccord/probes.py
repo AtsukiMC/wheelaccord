@@ -57,9 +57,11 @@ def find_example(
     budget = 25_000
     for filename, env in samples(filenames):
         python = env["python_full_version"]
-        if python not in target_python:
+        # Samples are final releases. Avoid prerelease inference, which can
+        # try to parse an arbitrary equality string (===) as a version.
+        if not target_python.contains(python, prereleases=True):
             continue
-        accepts = python in other_python
+        accepts = other_python.contains(python, prereleases=True)
         base, alternate = _active(target, env), _active(other, env)
         for extra in ("", *extras):
             budget -= 1 + len(target.requires_dist) + len(other.requires_dist)

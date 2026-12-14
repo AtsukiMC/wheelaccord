@@ -11,22 +11,33 @@ A difference alone is insufficient to call a release invalid.
   directory entries with that extension. It reads a single, top-level
   `.dist-info/METADATA` member. The directory, filename, and metadata must
   agree on project and version. Stored and deflated metadata are supported.
-  Nothing is extracted. Symbolic links to wheels are rejected.
+  Nothing is extracted. Symbolic links to wheels are rejected. Pass
+  `check -r` to walk nested directories, including hidden directories.
+  Directory links and junctions are skipped during discovery. An explicit
+  input cannot itself be a link. Every supplied directory must yield a
+  wheel. Use a dedicated artifact directory to avoid unrelated builds.
 * PyPI mode uses the JSON [Simple Repository API](https://packaging.python.org/en/latest/specifications/simple-repository-api/)
   and [PEP 658](https://peps.python.org/pep-0658/) metadata, including
   [PEP 714](https://peps.python.org/pep-0714/) key handling.
   `NAME==VERSION` is an exact release selector, compared as
   `packaging.version.Version`. For example `1` and `1.0` compare equal,
-  while `1.0+local` is distinct. Pre-releases require an explicit pin.
+  while `1.0+local` is distinct. A bare project name selects the maximum
+  non-prerelease version that has a non-yanked wheel, including post
+  releases. There is no fallback to an older version for a singleton or
+  unverifiable release. Pre-releases require an explicit pin.
+* The [uv.lock reader](lockfile.md) previews public multi-wheel entries
+  offline. Only `--fetch` contacts PyPI, limiting the comparison to the
+  files in the lock, with wheel hashes checked against the index.
 * Only non-yanked wheels count, including when the requested release is
   pinned. A hash repeated across several files is verified by downloading
   one representative sidecar and assigning those bytes to every file
   advertising that hash. A per-file URL in a report is an evidence link.
   Some of those URLs may never have been requested by the tool.
-* Multiple projects, mixed versions, duplicate basenames and fewer than
-  two files stop the check. There is no fallback to an sdist or to a
-  project-wide dependency list. A wheel with malformed identity or
-  unreadable declarations stops the entire comparison.
+* Within one comparison, multiple projects, mixed versions, duplicate
+  basenames and fewer than two files stop the check. The lock reader
+  separates selected releases before comparing them. There is no fallback
+  to an sdist or to a project-wide dependency list. A wheel with malformed
+  identity or unreadable declarations stops the entire comparison.
 
 ## Fields
 
@@ -47,9 +58,17 @@ Requirement and extra order, duplicate declarations, folded headers,
 marker quote style and ordinary formatting differences disappear.
 For example, `Demo_Pkg[FAST]>=1.0,<2` and `demo-pkg[fast]<2.0,>=1`
 compare equal. Compatible-release precision (`~=1.2` vs `~=1.2.0`),
-prefix precision (`==1.*` vs `==1.0.*`) and arbitrary equality are
-preserved. A direct URL is represented by a SHA-256 of its UTF-8 text.
-It is never fetched.
+prefix precision (`==1.*` vs `==1.0.*`) and the text of arbitrary equality
+operands (`===1` vs `===1.0`) are preserved. Arbitrary equality ignores
+case. A direct URL is represented by a SHA-256 of its UTF-8 text. It
+is never fetched.
+
+Each [marker comparison](https://packaging.python.org/en/latest/specifications/dependency-specifiers/#environment-markers)
+must have one environment variable and one quoted value. Wheel Accord
+rejects comparisons between two variables or two literals because tools
+can interpret them inconsistently. Lock-only variables `extras` and
+`dependency_groups` cannot be used in wheel metadata. The singular
+`extra` is supported.
 
 This is structural normalization. Separate requirement lines are not
 merged into a constraint solver. Reordering equivalent Boolean expressions
@@ -107,9 +126,12 @@ for change in report.differences:
     print(change.field, change.value, change.groups)
 ```
 
-For remote input use `wheelaccord.pypi.fetch_release("openmm==8.5.0")`.
+For a nested build, use `read_wheels([Path("builds")], recursive=True)`.
+For remote input use `wheelaccord.pypi.fetch_release("openmm==8.5.0")` or
+`wheelaccord.pypi.fetch_latest("openmm")`.
 Pass a completed report to `wheelaccord.render.json_report`. Consumers
 should read [schema version 1](report.schema.json) and check `status`.
+Lock comparisons use a separate [enclosing object](lock.schema.json).
 The command returns exit 2 without a completed report for an input error.
 An output error can leave a partial file; check the exit code before use.
 
@@ -122,6 +144,8 @@ An output error can leave a partial file; check the exit code before use.
 | Metadata per wheel | 2 MiB |
 | Relevant header count / length | 2,048 headers / 8,192 characters per unfolded value |
 | Local metadata total / bytes read from any one ZIP | 64 MiB / 16 MiB |
+| Recursive directory depth / entries across all roots | 32 / 10,000 |
+| uv.lock size / selected releases per fetch | 8 MiB / 25 |
 | PyPI project index / unique metadata per release | 32 MiB / 32 MiB |
 | Concurrent sidecar requests | 4 |
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
@@ -55,6 +56,8 @@ def _get(host: str, path: str, limit: int, deadline: float, accept: str = "*/*")
             if accept == _INDEX_TYPE and response.headers.get_content_type() != _INDEX_TYPE:
                 raise InputError("Expected PyPI Simple API JSON")
             expected = response.length
+            if expected is not None and expected > limit:
+                raise InputError(f"Response exceeds {limit} bytes for {host}{path}")
             data = bytearray()
             while True:
                 _remaining(deadline)
@@ -73,14 +76,29 @@ def _get(host: str, path: str, limit: int, deadline: float, accept: str = "*/*")
         conn.close()
 
 
-def _pin(pin: str) -> tuple[str, Version]:
-    match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+!-]+)", pin)
-    if match and len(pin) <= 512:
-        try:
-            return canonicalize_name(match[1], validate=True), Version(match[2])
-        except ValueError as exc:
-            raise InputError("Invalid project name or version in PyPI pin") from exc
-    raise InputError("Expected a PyPI pin of the form NAME==VERSION")
+def _project_name(name: str) -> str:
+    if len(name) > 512 or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise InputError("Expected a PyPI project name such as numpy")
+    try:
+        return canonicalize_name(name, validate=True)
+    except ValueError as exc:
+        raise InputError("Invalid PyPI project name") from exc
+
+
+def parse_pin(pin: str) -> tuple[str, Version]:
+    """Validate an exact PyPI selector and normalize its name without network access."""
+    project, _, version = pin.partition("==")
+    if len(pin) > 512 or not re.fullmatch(r"[A-Za-z0-9_.+!-]+", version):
+        raise InputError("Expected an exact PyPI pin NAME==VERSION, e.g. numpy==2.3.2")
+    name = _project_name(project)
+    try:
+        return name, Version(version)
+    except ValueError as exc:
+        raise InputError("Invalid version in NAME==VERSION; use a PEP 440 version") from exc
+
+
+def _index(name: str, deadline: float) -> bytes:
+    return _get("pypi.org", f"/simple/{name}/", _MAX_INDEX_BYTES, deadline, _INDEX_TYPE)
 
 
 def _wheel(file: dict[str, object], filename: str) -> _Wheel:
@@ -102,7 +120,7 @@ def _wheel(file: dict[str, object], filename: str) -> _Wheel:
     return _Wheel(filename, url, digest.lower())
 
 
-def _wheels(index: bytes, name: str, version: Version) -> list[_Wheel]:
+def _files(index: bytes, name: str) -> Iterator[tuple[str, dict[str, object]]]:
     try:
         data = json.loads(index.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
@@ -117,16 +135,20 @@ def _wheels(index: bytes, name: str, version: Version) -> list[_Wheel]:
     if not isinstance(project, str) or canonicalize_name(project) != name:
         raise InputError("PyPI returned a different project")
 
-    wheels: dict[str, _Wheel] = {}
     for file in data["files"]:
         if not isinstance(file, dict) or not isinstance(filename := file.get("filename"), str):
             raise InputError("Missing PyPI filename")
-        if not filename.lower().endswith(".whl"):
-            continue
+        if filename.lower().endswith(".whl"):
+            yield filename, file
+
+
+def _wheels(index: bytes, name: str, version: Version | None) -> list[_Wheel]:
+    """Choose the release first, then require complete metadata for that release."""
+    selected = version
+    candidates: list[tuple[str, dict[str, object]]] = []
+    for filename, file in _files(index, name):
         yanked = file.get("yanked", False)
-        if not isinstance(yanked, (bool, str)):
-            raise InputError("Invalid PyPI yanked flag")
-        if yanked is not False:  # Includes an empty reason string.
+        if yanked is True or isinstance(yanked, str):  # Includes an empty reason string.
             continue
 
         # An index also includes historic releases with obsolete wheel tags. Only
@@ -138,26 +160,94 @@ def _wheels(index: bytes, name: str, version: Version) -> list[_Wheel]:
             listed_version = Version(version_field)
         except ValueError as exc:
             raise InputError(f"Invalid version in PyPI filename: {filename[:100]!r}") from exc
-        if listed_version != version:
-            continue
+        if version is None:
+            if listed_version.is_prerelease:
+                continue
+            if selected is None or listed_version > selected:
+                selected = listed_version
+                candidates.clear()
+        # Keep one excess item as evidence of overflow. A later version in this
+        # unsorted index may still supersede the provisional selection.
+        if listed_version == selected and len(candidates) <= MAX_WHEELS:
+            candidates.append((filename, file))
+
+    if selected is None:
+        raise InputError(
+            f"No non-yanked stable wheels for {name} on PyPI; pin pre-releases explicitly"
+        )
+    if not candidates:
+        raise InputError(f"No non-yanked wheels for {name}=={selected} on PyPI")
+    if len(candidates) > MAX_WHEELS:
+        raise InputError(f"PyPI release exceeds {MAX_WHEELS} wheels")
+    wheels: dict[str, _Wheel] = {}
+    for filename, file in candidates:
+        if file.get("yanked", False) is not False:
+            raise InputError(f"Invalid PyPI yanked flag for {filename[:100]!r}")
         wheel_name, _, _ = parse_filename(filename)
         if wheel_name != name or filename in wheels:
             raise InputError(f"Unexpected or duplicate PyPI wheel: {filename}")
-        if len(wheels) >= MAX_WHEELS:
-            raise InputError(f"PyPI release exceeds {MAX_WHEELS} wheels")
         wheels[filename] = _wheel(file, filename)
-    if not wheels:
-        raise InputError(f"No non-yanked wheels for {name}=={version} on PyPI")
     return [wheels[key] for key in sorted(wheels)]
 
 
-def fetch_release(pin: str) -> list[Artifact]:
-    """Get every non-yanked wheel's metadata, fetching once per advertised SHA-256."""
-    name, version = _pin(pin)
+def _release(name: str, version: Version | None) -> list[Artifact]:
     deadline = monotonic() + _RELEASE_SECONDS
-    index = _get("pypi.org", f"/simple/{name}/", _MAX_INDEX_BYTES, deadline, _INDEX_TYPE)
-    wheels = _wheels(index, name, version)
+    wheels = _wheels(_index(name, deadline), name, version)
     return _artifacts(wheels, deadline)
+
+
+def fetch_release(pin: str) -> list[Artifact]:
+    """Get all non-yanked wheels' metadata for an exact NAME==VERSION pin."""
+    return _release(*parse_pin(pin))
+
+
+def fetch_latest(name: str) -> list[Artifact]:
+    """Get the highest stable version with any non-yanked wheel, including singletons."""
+    return _release(_project_name(name), None)
+
+
+def fetch_locked(pin: str, wheels: Mapping[str, str]) -> list[Artifact]:
+    """Get metadata only for wheel basenames mapped to lowercase SHA-256 hex digests.
+
+    The archive hash is checked against the PyPI index. No wheel is downloaded.
+    Only the sidecar's hash is checked against the actual bytes.
+    """
+    name, version = parse_pin(pin)
+    if not isinstance(wheels, Mapping) or not 1 <= len(wheels) <= MAX_WHEELS:
+        raise InputError(f"Expected between 1 and {MAX_WHEELS} locked wheels")
+    expected: dict[str, str] = {}
+    for filename, digest in wheels.items():
+        if not isinstance(filename, str) or filename in expected:
+            raise InputError("Invalid or duplicate locked wheel filename")
+        try:
+            identity = parse_filename(filename)[:2]
+        except InputError:
+            # A caller may have passed a credential-bearing URL instead of a basename.
+            raise InputError("Invalid locked wheel filename") from None
+        if identity != (name, version):
+            raise InputError(f"Locked wheel does not match {name}=={version}: {filename}")
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise InputError(f"Invalid locked archive SHA-256 for {filename}")
+        expected[filename] = digest
+
+    # Only the index can supply a URL. Verify even files sharing a metadata hash.
+    deadline = monotonic() + _RELEASE_SECONDS
+    selected: dict[str, _Wheel] = {}
+    for filename, file in _files(_index(name, deadline), name):
+        if filename not in expected:
+            continue
+        if filename in selected:
+            raise InputError(f"Duplicate locked wheel in PyPI index: {filename}")
+        if file.get("yanked", False) is not False:
+            raise InputError(f"Locked wheel is yanked or has an invalid yanked flag: {filename}")
+        hashes = file.get("hashes")
+        archive = hashes.get("sha256") if isinstance(hashes, dict) else None
+        if not isinstance(archive, str) or archive.lower() != expected[filename]:
+            raise InputError(f"PyPI archive SHA-256 missing or different from lock: {filename}")
+        selected[filename] = _wheel(file, filename)
+    if missing := expected.keys() - selected.keys():
+        raise InputError(f"Locked wheel missing from PyPI: {min(missing)}")
+    return _artifacts([selected[key] for key in sorted(selected)], deadline)
 
 
 def _artifacts(wheels: list[_Wheel], deadline: float) -> list[Artifact]:

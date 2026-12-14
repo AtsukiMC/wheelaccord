@@ -1,7 +1,8 @@
 # Six releases to try
 
-[Download the interactive report](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.1.0/wheelaccord-cases.html)
-and open it locally. The selector switches releases. Choose a group to see
+[Download the interactive report](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.2.0/wheelaccord-cases.html)
+and open it locally. Choose **Browse 6 releases** to search by name,
+version or result. Choose a group to see
 its files, expand a filename for the SHA-256 of its metadata, or download
 the JSON for the current release.
 
@@ -57,7 +58,7 @@ the published declarations, without testing CUDA, GPU drivers or a resolver.
 
 ## Rebuild the casebook
 
-From this repository at `v0.1.0`, install the project with
+From this repository at `v0.2.0`, install the project with
 `python -m pip install . packaging==26.4` in a fresh virtual environment.
 
 ```sh

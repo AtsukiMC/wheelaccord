@@ -32,7 +32,11 @@ class Dependency:
     def __str__(self) -> str:
         if self.marker is None:
             return self.requirement
-        return f"{self.requirement}; {self.marker}"
+        # packaging renders decoded literal backslashes verbatim. Keep a
+        # literal "\n" distinct from a newline when the result is read again.
+        marker = str(self.marker).replace("\\", "\\\\")
+        separator = " ; " if " @ " in self.requirement else "; "
+        return self.requirement + separator + marker
 
 
 @dataclass(frozen=True)
@@ -47,9 +51,15 @@ def _specifiers(spec: SpecifierSet) -> str:
     values = set()
     for item in spec:
         version = item.version
-        if item.operator in ("==", "!=") and version.endswith(".*"):
+        if item.operator == "===":
+            # Arbitrary equality ignores case but preserves the version text,
+            # including leading and trailing zeros. 26.3 accepts an empty one.
+            if not version:
+                raise ValueError("Empty arbitrary equality version")
+            version = version.lower()
+        elif item.operator in ("==", "!=") and version.endswith(".*"):
             version = canonicalize_version(version[:-2], strip_trailing_zero=False) + ".*"
-        elif item.operator != "===":
+        else:
             version = canonicalize_version(version, strip_trailing_zero=item.operator != "~=")
         values.add(item.operator + version)
     return ",".join(sorted(values))
@@ -57,6 +67,22 @@ def _specifiers(spec: SpecifierSet) -> str:
 
 def _name(value: str) -> str:
     return canonicalize_name(value, validate=True)
+
+
+def _check_marker_operands(marker: Marker) -> None:
+    # packaging can treat a variable on the right as a literal when both
+    # operands are variables. Check its normalized spelling, where a quoted
+    # value never contains its delimiter, without accessing private parser nodes.
+    operands = [
+        token
+        for token in re.findall(r"""'[^']*'|"[^"]*"|\w+""", str(marker))
+        if token not in {"and", "or", "in", "not"}
+    ]
+    for left, right in zip(operands[::2], operands[1::2], strict=True):
+        if (left[0] in "'\"") == (right[0] in "'\""):
+            raise ValueError("Expected one variable and one literal in each comparison")
+        if {"extras", "dependency_groups"}.intersection((left, right)):
+            raise ValueError("Lock-only marker in Core Metadata")
 
 
 def _dependency(value: str) -> Dependency:
@@ -95,7 +121,7 @@ def _headers(data: bytes) -> dict[str, list[str]]:
             "requires",
         }:
             continue
-        value = re.sub(r"\r?\n(?=[ \t])", "", raw).strip()
+        value = re.sub(r"\r?\n(?=[ \t])", "", raw).strip(" \t")
         if (
             not value
             or len(value) > _MAX_FIELD_LENGTH
@@ -130,9 +156,12 @@ def parse_declarations(data: bytes, name: str, version: Version) -> Declarations
     try:
         python = None
         if "requires-python" in fields:
-            python = _specifiers(SpecifierSet(fields["requires-python"][0]))
-            if not python:
-                raise ValueError
+            value = fields["requires-python"][0]
+            # SpecifierSet discards empty clauses anywhere. Only a trailing
+            # comma is allowed by the dependency specifier grammar.
+            if not all(part.strip() for part in value.removesuffix(",").split(",")):
+                raise ValueError("Empty version clause")
+            python = _specifiers(SpecifierSet(value))
     except ValueError as exc:
         raise InputError("Invalid Requires-Python") from exc
     try:
@@ -149,6 +178,7 @@ def parse_declarations(data: bytes, name: str, version: Version) -> Declarations
             if dep.marker is not None:
                 # Validate the Core Metadata context, including for identical
                 # wheels where no example will be needed.
+                _check_marker_operands(dep.marker)
                 dep.marker.evaluate(
                     environment=environment("3.12", "linux", "x86_64"), context="metadata"
                 )

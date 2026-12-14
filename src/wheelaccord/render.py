@@ -11,6 +11,8 @@ from dataclasses import asdict
 from importlib.resources import files
 
 from .compare import Report
+from .lockfile import LockPlan
+from .model import InputError
 from .probes import Example
 
 
@@ -57,9 +59,7 @@ def text_report(report: Report) -> str:
         for example in report.examples:
             lines.extend(_example(example))
     else:
-        lines.extend(
-            ["", "No difference found in sampled environments. Declarations still differ."]
-        )
+        lines.extend(["", "No marker example is available. Declarations still differ."])
 
     lines.extend(["", "Review the build inputs and use common environment markers where possible."])
     return "\n".join(lines) + "\n"
@@ -67,7 +67,11 @@ def text_report(report: Report) -> str:
 
 def markdown_report(report: Report) -> str:
     # Code blocks within untrusted metadata must not close the outer block.
-    return "### Wheel Accord\n\n<pre>" + html.escape(text_report(report), quote=False) + "</pre>\n"
+    return _markdown(text_report(report))
+
+
+def _markdown(text: str) -> str:
+    return "### Wheel Accord\n\n<pre>" + html.escape(text, quote=False) + "</pre>\n"
 
 
 def json_report(report: Report) -> str:
@@ -80,8 +84,17 @@ def _hash(text: str) -> str:
 
 def html_report(reports: Iterable[Report]) -> str:
     """Embed one or several reports in a standalone, network-independent viewer."""
+    data = [asdict(report) for report in reports]
+    if not data:
+        raise InputError("No completed reports to display")
+    if len({(r["project"], r["version"]) for r in data}) != len(data):
+        raise InputError("Each release in an HTML report must have a unique project and version")
+    return _html(data)
+
+
+def _html(data: object, lock_note: str = "") -> str:
     assets = files("wheelaccord").joinpath("viewer")
-    payload = json.dumps([asdict(report) for report in reports], separators=(",", ":"))
+    payload = json.dumps(data, separators=(",", ":"))
     css = assets.joinpath("style.css").read_text(encoding="utf-8")
     js = assets.joinpath("report.js").read_text(encoding="utf-8")
     return (
@@ -91,5 +104,59 @@ def html_report(reports: Iterable[Report]) -> str:
         .replace("__SCRIPT_HASH__", _hash(js))
         .replace("/* STYLE */", css)
         .replace("/* SCRIPT */", js)
+        .replace("<!-- LOCK -->", html.escape(lock_note))
         .replace("<!-- DATA -->", payload.replace("<", r"\u003c"))
     )
+
+
+def lock_report(plan: LockPlan, reports: tuple[Report, ...] | None, fmt: str) -> str:
+    """Keep a preview distinct from an all-clear verdict, including in JSON."""
+    if reports is not None:
+        if not reports or len(reports) != len(plan.releases):
+            raise InputError("Expected one completed report per selected release")
+        for selected, report in zip(plan.releases, reports, strict=True):
+            names = {w.filename for group in report.groups for w in group.wheels}
+            if report.source != "pypi" or names != selected.wheels.keys():
+                raise InputError("The compared wheels do not match the selection in uv.lock")
+    skipped = {
+        "other_sources": plan.other_sources,
+        "too_few_wheels": plan.too_few_wheels,
+        "filtered": plan.filtered,
+    }
+    releases = [{"pin": item.pin, "wheel_count": len(item.wheels)} for item in plan.releases]
+    different = sum(report.status == "differ" for report in reports or ())
+    status = "preview" if reports is None else ("differ" if different else "agree")
+    note = (
+        f"Skipped entries: {plan.other_sources} from other sources, "
+        f"{plan.too_few_wheels} with fewer than two wheels, {plan.filtered} filtered out."
+    )
+    if fmt in {"json", "html"}:
+        data = {
+            "schema_version": 1,
+            "source": "uv.lock",
+            "status": status,
+            "skipped": skipped,
+            "releases": releases,
+            "reports": [asdict(report) for report in reports or ()],
+        }
+        if fmt == "json":
+            return json.dumps(data, indent=2) + "\n"
+        if not reports:
+            raise InputError(
+                "Offline preview supports text, JSON or Markdown. Use --fetch for HTML."
+            )
+        return _html(data, note)
+    lines = [
+        f"uv.lock  {status.upper()}  {len(releases)} selected PyPI releases / "
+        f"{sum(len(r.wheels) for r in plan.releases)} locked wheels",
+        note,
+    ]
+    if reports is None:
+        lines.append("Offline preview only. No metadata was fetched or compared.")
+        lines.extend(f"  {len(item.wheels):>3}  {item.pin}" for item in plan.releases)
+    else:
+        lines.append(f"Releases with differences: {different}. Only locked wheels were checked.")
+        for report in reports:
+            lines.extend(["", text_report(report).rstrip()])
+    text = "\n".join(lines) + "\n"
+    return _markdown(text) if fmt == "markdown" else text
