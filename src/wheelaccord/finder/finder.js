@@ -19,7 +19,7 @@ const strings = {
     title: "Find compatible wheels",
     lead: "See which Python versions have prebuilt packages for your platform.",
     platform: "Platform", entry: "Packages", clear: "Clear", open: "Open file", example: "Use example",
-    help: "Paste a package name, a pip error or exact pins from requirements.txt. One package per line.",
+    help: "Paste a package name, a pip error or requirements.txt, including ranges like numpy>=1.26,<2. One package per line.",
     placeholder: "numpy==1.26.4\npandas",
     sample: "Example · Paste to replace",
     browse: n => `Browse ${n} packages`,
@@ -43,7 +43,11 @@ const strings = {
     caveat: "A wheel match does not guarantee installation or runtime compatibility.",
     empty: "Check a package", emptyHelp: "Enter a name, open a file or try the example.",
     error: "Can’t check this input",
-    badLine: n => `Line ${n} needs a name or an exact stable pin like numpy==1.26.4. Options, URLs, ranges, markers and continuations are unsupported.`,
+    badLine: n => 'Line ' + n + ': use a package name, stable pin or range. URLs, markers and multi-line entries are skipped.',
+    external: n => 'Line ' + n + ': external requirements or constraints (-r/-c) were not loaded. Check the referenced file separately.',
+    partial: n => 'Partial results · ' + n + ' skipped',
+    limited: "Skipped lines were not applied. Saving a revised file is disabled.",
+    rangeMiss: "No wheel in this range",
     duplicate: n => `Duplicate package on line ${n}. Use one line per project.`,
     big: "Use UTF-8 text up to 256 KiB, with at most 200 packages.",
     invalid: "Use one plain UTF-8 file without encoding directives or control characters.",
@@ -67,7 +71,7 @@ const strings = {
     title: "対応する wheel を探す",
     lead: "ビルド済みのパッケージ（wheel）がある Python の版を調べます。",
     platform: "環境", entry: "パッケージ", clear: "クリア", open: "ファイルを開く", example: "入力例",
-    help: "パッケージ名、pip のエラー、または requirements.txt の内容を貼り付けてください。複数ある場合は1行に1件ずつ指定します。",
+    help: "パッケージ名、pip のエラー、または requirements.txt の内容を貼り付けてください。numpy>=1.26,<2 のような範囲も、1行に1件ずつ調べられます。",
     placeholder: "numpy==1.26.4\npandas",
     sample: "入力例を表示中です。貼り付けると置き換わります。",
     browse: n => `収録パッケージ ${n} 件から選ぶ`,
@@ -91,7 +95,11 @@ const strings = {
     caveat: "依存関係の解決や、インストール後の動作は確認していません。",
     empty: "パッケージを指定してください", emptyHelp: "名前やファイルのほか、入力例でも試せます。",
     error: "入力を確認してください",
-    badLine: n => `${n} 行目は名前か numpy==1.26.4 のような安定版の指定にしてください。オプション、URL、範囲指定、環境マーカー、行の継続には対応していません。`,
+    badLine: n => n + ' 行目を除外しました。名前、安定版の固定、範囲指定に対応しています。URL、環境マーカー、複数行の指定は対象外です。',
+    external: n => n + ' 行目の参照先（-r / -c）は読み込んでいません。参照先のファイルは別途開いて確認してください。',
+    partial: n => n + ' 行を除いて照合しました',
+    limited: "除外した行の条件は適用していません。変更版の保存はできません。",
+    rangeMiss: "範囲内に対応する wheel がありません",
     duplicate: n => `${n} 行目のパッケージが重複しています。1件にまとめてください。`,
     big: "UTF-8 で 256 KiB 以内、200 パッケージまで指定できます。",
     invalid: "文字コード指定や制御文字のない UTF-8 のテキストファイルを1つ選んでください。",
@@ -120,7 +128,7 @@ let saveText = "";
 let reportText = "";
 const canonical = text => text.toLowerCase().replace(/[._-]+/g, "-");
 const validName = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
-const requirement = /^[ \t]*([a-zA-Z0-9_.-]+)(?:\[([a-zA-Z0-9_., \t-]+)\])?(?:[ \t]*==[ \t]*([a-zA-Z0-9.!_-]+))?(?:[ \t]+#.*|[ \t]*)$/;
+const requirement = /^[ \t]*([a-zA-Z0-9_.-]+)(?:\[([a-zA-Z0-9_., \t-]+)\])?[ \t]*([<>=!~][^#]*)?$/;
 const input = $("input");
 const python = $("python");
 const platform = $("platform");
@@ -174,13 +182,74 @@ function hasWheel(mask, column) {
   return Math.floor(mask / 2 ** bit) % 2 === 1;
 }
 
+// Keep the epoch, release components and post number separate. A missing
+// post segment sorts below post0. BigInt avoids rounding long components.
+function parts(version) {
+  const key = versionKey(version);
+  if (!key) return null;
+  const [epoch, tail] = key.split("!");
+  const [release, post] = tail.split(".post");
+  return {epoch: BigInt(epoch), release: release.split(".").map(BigInt), post: BigInt(post ?? "-1")};
+}
+
+function compareRelease(a, b) {
+  if (a.epoch !== b.epoch) return a.epoch < b.epoch ? -1 : 1;
+  for (let i = 0; i < Math.max(a.release.length, b.release.length); i++) {
+    const x = a.release[i] ?? 0n;
+    const y = b.release[i] ?? 0n;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+function condition(clause) {
+  const match = /^(>=|<=|==|!=|~=|<|>)[ \t]*(\S+)$/.exec(clause.trim());
+  if (!match) return null;
+  const [, op, version] = match;
+  const bound = parts(version);
+  if (!bound) return null;
+  const width = version.split("!").pop().toLowerCase().split(".post")[0].split(".").length;
+  const prefix = width - 1;
+  if (op === "~=" && prefix < 1) return null;
+  return value => {
+    const base = compareRelease(value, bound);
+    const cmp = base || (value.post === bound.post ? 0 : value.post < bound.post ? -1 : 1);
+    switch (op) {
+      case "==": return cmp === 0;
+      case "!=": return cmp !== 0;
+      case ">=": return cmp >= 0;
+      case "<=": return cmp <= 0;
+      case "<": return cmp < 0;
+      // >1.0 excludes post releases of 1.0 unless the bound is itself a post.
+      case ">": return cmp > 0 && (base !== 0 || bound.post >= 0n);
+      case "~=": return cmp >= 0 && bound.epoch === value.epoch &&
+        Array.from({length: prefix}, (_, i) => i).every(i => (bound.release[i] ?? 0n) === (value.release[i] ?? 0n));
+    }
+  };
+}
+
+function rangeMatches(name, spec) {
+  const rules = spec.split(",").map(condition);
+  if (rules.some(rule => !rule)) return null;
+  const rows = Object.hasOwn(projects, name) ? projects[name] : [];
+  return rows.filter(([version]) => {
+    const value = parts(version);
+    return value && rules.every(rule => rule(value));
+  }).reverse();
+}
+
+function matchingVersion(item, column) {
+  return item.matches.find(([, mask]) => hasWheel(mask, column))?.[0];
+}
+
 function check(item, column) {
   if (item.index === -1) return "unsure";
+  if (item.matches) return matchingVersion(item, column) ? "yes" : "no";
   return hasWheel(projects[item.name][item.index][1], column) ? "yes" : "no";
 }
 
 function alternative(item, column) {
-  if (check(item, column) !== "no") return null;
+  if (item.matches || check(item, column) !== "no") return null;
   const versions = projects[item.name];
   for (const step of [1, -1]) {
     for (let i = item.index + step; versions[i]; i += step) {
@@ -194,6 +263,12 @@ function alternative(item, column) {
   return null;
 }
 
+function stripComment(line) {
+  const hash = line.indexOf("#");
+  const body = hash >= 0 && (!hash || /[ \t]/.test(line[hash - 1])) ? line.slice(0, hash) : line;
+  return body.trim();
+}
+
 function pipError(lines) {
   const errors = new Set();
   for (const line of lines) {
@@ -203,7 +278,7 @@ function pipError(lines) {
   if (errors.size === 0) return null;
   const [query] = errors;
   if (errors.size !== 1 || query.includes("#") ||
-      lines.some(line => requirement.test(line) && !line.trim().startsWith("#"))) {
+      lines.some(line => requirement.test(stripComment(line)))) {
     throw new Error(t.mixed);
   }
   return query;
@@ -218,30 +293,49 @@ function parse(text) {
   const selected = extracted ? [extracted] : lines;
   const namesSeen = new Set();
   const items = [];
+  const skipped = [];
+  let continued = false;
   for (const [i, line] of selected.entries()) {
     const start = offset;
     offset += line.length + 1;
     const body = line.replace(/\r$/, "");
     if (i < 2 && /^[ \t]*#.*coding[:=]/.test(body)) throw new Error(t.invalid);
-    if (body.trimEnd().endsWith("\\")) throw new Error(t.badLine(i + 1));
+    const continuation = continued;
+    continued = body.trimEnd().endsWith("\\");
+    if (continued || continuation) {
+      if (skipped.length >= maxProjects) throw new Error(t.big);
+      skipped.push(t.badLine(i + 1));
+      continue;
+    }
     if (/^[ \t]*(?:#|$)/.test(body)) continue;
-    const m = requirement.exec(body);
-    if (!m || !validName.test(m[1]) || m[1].length > 512 ||
-        (m[2] && !m[2].split(",").every(e => validName.test(e.trim()))) ||
-        (m[3] && (m[1].length + m[3].length + 2 > 512 || !versionKey(m[3])))) {
-      throw new Error(extracted ? t.mixed : t.badLine(i + 1));
+    const clean = stripComment(body);
+    if (skipped.length >= maxProjects) throw new Error(t.big);
+    const m = clean.length <= 512 && requirement.exec(clean);
+    if (!m || /[^\x20-\x7e\t]/.test(body.split("#", 1)[0]) || !validName.test(m[1]) ||
+        (m[2] && !m[2].split(",").every(e => validName.test(e.trim())))) {
+      if (extracted) throw new Error(t.mixed);
+      skipped.push(/^(?:-[rc]|--(?:constraint|requirement)\b)/.test(clean) ? t.external(i + 1) : t.badLine(i + 1));
+      continue;
     }
     const name = canonical(m[1]);
+    const spec = m[3] || "";
+    const pin = /^==[ \t]*(\S+)$/.exec(spec);
+    const pinned = Boolean(pin && versionKey(pin[1]));
+    if (extracted && spec && !pinned) throw new Error(t.mixed);
     if (namesSeen.has(name)) throw new Error(t.duplicate(i + 1));
     if (items.length === maxProjects) throw new Error(t.big);
+    const matches = spec && !pinned ? rangeMatches(name, spec) : undefined;
+    if (matches === null) {
+      skipped.push(t.badLine(i + 1));
+      continue;
+    }
     namesSeen.add(name);
-    const pinned = Boolean(m[3]);
-    const index = position(name, m[3]);
-    const version = m[3] || (index < 0 ? "" : projects[name][index][0]);
+    const index = matches ? matches.length - 1 : position(name, pin?.[1]);
+    const version = matches ? spec : pinned ? pin[1] : (index < 0 ? "" : projects[name][index][0]);
     const at = pinned ? start + body.indexOf(version, body.indexOf("==") + 2) : null;
-    items.push({name, version, pinned, index, at});
+    items.push({name, version, pinned, index, at, matches});
   }
-  return {items, extracted: Boolean(extracted)};
+  return {items, skipped, extracted: Boolean(extracted)};
 }
 
 function choose(column) {
@@ -271,7 +365,10 @@ function matrix(items) {
     const label = el("th");
     label.scope = "row";
     label.append(el("code", item.name));
-    if (item.version) label.append(el("small", item.version + (item.pinned ? "" : " · " + t.latest)));
+    if (item.matches) {
+      const best = matchingVersion(item, python.selectedIndex);
+      label.append(el("small", item.version + (best ? " → " + best : "")));
+    } else if (item.version) label.append(el("small", item.version + (item.pinned ? "" : " · " + t.latest)));
     row.append(label);
     for (let i = 0; i < pythons.length; i++) {
       const state = check(item, i);
@@ -329,7 +426,7 @@ function review(items, editable) {
       if (next.major) line.append(el("strong", t.major));
       if (next.down) line.append(el("strong", t.down));
     } else {
-      line.append(el("span", item.index < 0 ? t.absent : t.none));
+      line.append(el("span", item.index < 0 ? t.absent : item.matches ? t.rangeMiss : t.none));
     }
     $("changes").append(line);
   }
@@ -359,7 +456,8 @@ function render() {
     verdict("error", t.error, error.message);
     return;
   }
-  const {items, extracted} = parsed;
+  const {items, extracted, skipped} = parsed;
+  if (!items.length && skipped.length) return verdict("error", t.error, skipped[0]);
   if (!items.length) {
     verdict("empty", t.empty, t.emptyHelp);
     return;
@@ -370,7 +468,19 @@ function render() {
   const missingData = items.some(item => item.index < 0);
   for (const item of failed) item.proposal = alternative(item, column);
   const stat = t.stat(items.length - failed.length, items.length, system, python.value);
-  if (missingData) verdict("unknown", t.unknown, t.unknownHelp);
+  $("warnings").hidden = !skipped.length;
+  $("warnings").replaceChildren();
+  if (skipped.length) {
+    verdict("unknown", t.partial(skipped.length), stat);
+    $("warnings").append(el("p", t.limited));
+    $("warnings").append(el("p", skipped[0]));
+    if (skipped.length > 1) {
+      const details = el("details");
+      details.append(el("summary", t.partial(skipped.length)));
+      for (const message of skipped.slice(1)) details.append(el("p", message));
+      $("warnings").append(details);
+    }
+  } else if (missingData) verdict("unknown", t.unknown, t.unknownHelp);
   else if (failed.length) verdict("missing", t.missing(failed.length), stat);
   else verdict("ok", t.ready(items.length), stat);
   $("input-note").hidden = !extracted && !sample;
@@ -382,21 +492,23 @@ function render() {
 
   const compatible = pythons.map((_, i) => i).filter(i => items.every(item => check(item, i) === "yes"));
   compatible.sort((a, b) => Math.abs(column - a) - Math.abs(column - b) || b - a);
-  $("switch").hidden = !failed.length || !compatible.length;
+  $("switch").hidden = skipped.length > 0 || !failed.length || !compatible.length;
   if (!$("switch").hidden) {
     const best = compatible[0];
     $("switch-note").textContent = t.on(pythons[best]);
     $("change").textContent = t.move(pythons[best]);
     $("change").onclick = () => choose(best);
   }
-  review(failed, !extracted && items.every(item => item.pinned));
+  review(failed, !extracted && !skipped.length && items.every(item => item.pinned));
   const summary = [t.reportHeading, `PyPI · ${date} · ${system} · CPython ${python.value}.0`, ""];
   for (const item of items) {
-    const query = item.name + (item.version ? "==" + item.version : "");
+    const query = item.name + (item.matches ? item.version : item.version ? "==" + item.version : "");
     let line = query + "  " + t[check(item, column)];
+    if (item.matches && check(item, column) === "yes") line += " → " + matchingVersion(item, column);
     if (item.proposal) line += `  (${t.suggested} · ${item.name}==${item.proposal.version})`;
     summary.push(line);
   }
+  if (skipped.length) summary.push("", t.limited, ...skipped);
   reportText = [...summary, "", t.caveat, t.details, ""].join("\n");
 }
 

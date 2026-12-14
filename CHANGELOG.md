@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+* Check mixed requirements files in the offline finder. See the newest
+  matching wheel within a stable version range for the selected profile.
+* Keep usable rows visible when a file contains unsupported entries.
+  Identify skipped lines in the table view and summary without exposing
+  URLs or paths. Partial checks cannot produce edited files.
+* Expand the downloadable finder to 988 projects and 83,711 releases.
+
 ## 0.3.0
 
 * Open a [standalone wheel finder](docs/finder.md) in English or Japanese.
