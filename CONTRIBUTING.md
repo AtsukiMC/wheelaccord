@@ -29,6 +29,11 @@ in-memory network responses.
 
 * `src/wheelaccord/local.py` and `pypi.py` read artifacts. Keep input failures
   distinct from successful comparisons.
+* `compat.py` matches wheel tags and Python constraints. Test changes
+  against both live-search logic with synthetic indexes and offline
+  `bundle.py` catalogs. A search result must never imply runtime success.
+* `pins.py` and `repair.py` write review copies via `copies.py`. Include
+  refusal cases and verify the original input stays byte-identical.
 * `lockfile.py` uses `tomllib` on Python 3.11+. Keep previews offline and
   add synthetic tests for selection, hash checks and error messages. Python
   3.10 tests the unsupported-runtime diagnostic and skips TOML cases.
@@ -42,7 +47,8 @@ in-memory network responses.
 
 ## Integration checks
 
-With Chrome installed, run `python tools/check_viewer.py chrome`. For a
+With Chrome installed, run `python tools/check_viewer.py chrome` and
+`python tools/check_finder.py chrome`. For a
 Playwright-managed browser, install the desired engine with
 `python -m playwright install firefox` and run `python tools/check_viewer.py firefox`.
 The browser test runs offline.
@@ -54,6 +60,7 @@ without running uv.
 
 ```sh
 python examples/lock-replay/replay.py .scratch/replay
+python examples/lock-replay/repair_demo.py .scratch/replay
 python -m build --no-isolation
 python -m pip download --only-binary=:all: --require-hashes --no-deps -r tools/packaging.txt -d .scratch/deps
 python tools/build_zipapp.py dist/*.whl .scratch/deps/*.whl dist/wheelaccord.pyz

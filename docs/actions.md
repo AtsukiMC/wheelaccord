@@ -26,7 +26,7 @@ compare:
         merge-multiple: false
     - name: Compare dependencies across platforms
       id: accord
-      uses: AtsukiMC/wheelaccord@v0.2.0
+      uses: AtsukiMC/wheelaccord@v0.3.0
       with:
         path: collected-builds
         recursive: "true"

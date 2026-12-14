@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "wheelaccord"
 dynamic = ["version"]
-description = "Check if wheels of one Python release agree on dependencies, extras and Python support."
+description = "Find compatible Python wheels, review pin changes and repair platform-dependent metadata."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

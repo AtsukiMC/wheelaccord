@@ -15,7 +15,17 @@ Use a public issue for routine comparison questions.
   Restrict recursive checks to a controlled directory of finished builds.
   The reader skips directory links during traversal and rejects symlink
   wheels. Do not allow another process to replace inputs during a check.
-* The PyPI command sends the requested project name to PyPI and retrieves
+* `find`, `pins --fetch` and `bundle --fetch` send normalized project
+  names to PyPI. Preview a requirements file with `pins --preview` first.
+  `--only` limits the selection. Use public examples and avoid private
+  index names. A bundle includes the requested pins as sample input.
+  The downloaded finder makes no requests. Review saved summaries and
+  copies for private names or comments before sharing them.
+* `fix` trusts the requirements declared by the supplied builds as input
+  for a proposal. A wheel can name a dependency you never intended to use.
+  Inspect each change and its source. Neither `pins` nor `fix` installs
+  packages or writes in place. Use a controlled output directory.
+* The `pypi` command sends the requested project name to PyPI and retrieves
   metadata from `files.pythonhosted.org`. The index supplies the expected
   SHA-256. This verifies consistency with the index. It does not authenticate
   the author, compare every sidecar against its wheel, or verify code safety.
