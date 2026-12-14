@@ -6,8 +6,10 @@ import base64
 import hashlib
 import io
 import json
+import os
 import re
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -73,6 +75,59 @@ class CLITests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(SystemExit) as exc:
                 self.invoke(*args)
             self.assertEqual(exc.exception.code, 2)
+
+    def test_redirected_stdout_failure_has_documented_exit_code(self) -> None:
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as closed_pipe:
+            result = subprocess.run(
+                [sys.executable, "-m", "wheelaccord", "check", str(self.root)],
+                stdout=closed_pipe,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b"wheelaccord:", result.stderr)
+        self.assertNotIn(b"Exception ignored", result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_recursive_check_but_default_only_reads_immediate_files(self) -> None:
+        nested = self.root / "Windows job"
+        nested.mkdir()
+        self.win.rename(nested / self.win.name)
+        self.assertEqual(self.invoke("check", str(self.root))[0], 2)
+        status, output, _ = self.invoke("check", "-r", str(self.root))
+        self.assertEqual(status, 0)
+        self.assertIn("2 wheels", output)
+
+    def test_output_extension_and_explicit_override(self) -> None:
+        for suffix, expected in [
+            (".JsOn", "{"),
+            (".md", "###"),
+            (".html", "<!doctype"),
+            (".log", "demo-pkg"),
+        ]:
+            output = self.root / ("report" + suffix)
+            self.assertEqual(self.invoke("check", str(self.root), "-o", str(output)), (0, "", ""))
+            self.assertTrue(output.read_text(encoding="utf-8").startswith(expected))
+        output = self.root / "plain.json"
+        self.assertEqual(
+            self.invoke("check", str(self.root), "-f", "text", "-o", str(output))[0], 0
+        )
+        self.assertTrue(output.read_text(encoding="utf-8").startswith("demo-pkg"))
+
+    def test_latest_name_and_unusable_output_before_network(self) -> None:
+        with patch("wheelaccord.cli.fetch_latest") as latest:
+            for path in (self.win, self.root / "missing" / "out.html"):
+                status, _, error = self.invoke("pypi", "demo-pkg", "-o", str(path))
+                self.assertEqual(status, 2)
+                self.assertIn("Output", error)
+            latest.assert_not_called()
+            latest.return_value = [artifact(LINUX), artifact(WINDOWS)]
+            status, output, _ = self.invoke("pypi", "demo-pkg")
+            latest.assert_called_once_with("demo-pkg")
+            self.assertEqual(status, 0)
+            self.assertIn("demo-pkg==1.0", output)
 
     def test_output_is_new_utf8_file_even_when_declarations_differ(self) -> None:
         out = self.root / "diff report.json"
