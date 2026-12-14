@@ -150,7 +150,9 @@ jobs:
       - run: python -m coverage run --branch --source=wheelaccord -m unittest discover
       - run: python -m coverage report --show-missing --fail-under=95
       - run: python examples/lock-replay/replay.py .scratch/replay
+      - run: python examples/lock-replay/repair_demo.py .scratch/replay
       - run: python tools/check_viewer.py chrome
+      - run: python tools/check_finder.py chrome
       - run: python -m build --no-isolation
       - run: >-
           python -m pip download --only-binary=:all: --require-hashes

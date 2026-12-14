@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 from base64 import urlsafe_b64encode
+from email.parser import BytesHeaderParser
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,15 +16,32 @@ from wheelaccord.compare import compare
 from wheelaccord.local import read_wheels
 
 SCRIPT = Path(__file__).resolve().parents[1] / "examples/lock-replay/replay.py"
+REPAIR = SCRIPT.with_name("repair_demo.py")
 
 
 def fixtures(directory: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--fixtures-only", str(directory)],
+        [sys.executable, "-I", "-S", str(SCRIPT), "--fixtures-only", str(directory)],
         capture_output=True,
         text=True,
         timeout=30,
     )
+
+
+def repair(directory: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(REPAIR), "--skip-uv", str(directory)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def requirements(wheel: Path) -> list[str]:
+    with ZipFile(wheel) as archive:
+        metadata = next(name for name in archive.namelist() if name.endswith("/METADATA"))
+        headers = BytesHeaderParser().parsebytes(archive.read(metadata))
+        return headers.get_all("Requires-Dist", [])
 
 
 class ReplayTests(unittest.TestCase):
@@ -79,3 +97,72 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("choose a new output directory", result.stderr)
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_rebuild_uses_actual_repaired_dependencies(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cases = Path(tmp) / "replay cases"
+            output = cases / "repair"
+            generated = fixtures(cases)
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            before = {p: p.read_bytes() for p in cases.rglob("*") if p.is_file()}
+            result = repair(cases)
+            after = {
+                p: p.read_bytes()
+                for p in cases.rglob("*")
+                if p.is_file() and output not in p.parents
+            }
+            self.assertEqual(before, after)
+            if sys.version_info < (3, 11):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Python 3.11", result.stderr)
+                self.assertFalse(output.exists())
+                return
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            import tomllib
+
+            original = tomllib.loads((output / "pyproject.toml").read_text(encoding="utf-8"))
+            linux = next((cases / "broken/dist").glob("*manylinux*.whl"))
+            self.assertEqual(
+                original["project"],
+                {"name": "wa-kernel", "version": "1.0", "dependencies": requirements(linux)},
+            )
+            repaired = tomllib.loads((output / "repaired.toml").read_text(encoding="utf-8"))
+            declared = repaired["project"]["dependencies"]
+            self.assertEqual(len(declared), 2)
+            rebuilt = output / "after/dist"
+            reference = compare(read_wheels([cases / "fixed/dist"]))
+            report = compare(read_wheels([rebuilt]))
+            self.assertEqual((report.status, report.wheel_count), ("agree", 2))
+            self.assertEqual(report.groups[0].requires_dist, reference.groups[0].requires_dist)
+            for wheel in rebuilt.glob("*.whl"):
+                self.assertEqual(requirements(wheel), declared)
+            self.assertFalse((output / "after/uv.lock").exists())
+
+    def test_repair_refuses_missing_inputs_and_existing_output(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cases = Path(tmp) / "cases"
+            result = repair(cases)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("run replay.py first", result.stderr)
+            self.assertFalse(cases.exists())
+            output = cases / "repair"
+            output.mkdir(parents=True)
+            original = output / "pyproject.toml"
+            original.write_bytes(b"preserved")
+            result = repair(cases)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("already exists", result.stderr)
+            self.assertEqual(original.read_bytes(), b"preserved")
+
+    def test_failed_check_leaves_no_repair_output(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cases = Path(tmp) / "cases"
+            generated = fixtures(cases)
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            for wheel in (cases / "fixed/dist").glob("*.whl"):
+                (cases / "broken/dist" / wheel.name).write_bytes(wheel.read_bytes())
+            result = repair(cases)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("wheelaccord check returned 0, expected 1", result.stderr)
+            self.assertFalse((cases / "repair").exists())

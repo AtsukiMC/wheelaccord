@@ -34,7 +34,7 @@ release differs, otherwise 0. Output filenames must be new.
 
 ## Reproduce the example
 
-[Download the result](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.2.0/wheelaccord-lock.html)
+[Download the result](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.3.0/wheelaccord-lock.html)
 or put this `pyproject.toml` in an empty directory.
 
 ```toml

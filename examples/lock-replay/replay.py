@@ -20,6 +20,7 @@ TARGETS = (
     ("linux", "manylinux_2_17_x86_64", "x86_64-unknown-linux-gnu", "wa-linux-addon"),
     ("win32", "win_amd64", "x86_64-pc-windows-msvc", "wa-win-addon"),
 )
+TABLE_HEADER = "Case    Target Installed             Required              uv pip check"
 
 
 def member(path: str) -> ZipInfo:
@@ -55,7 +56,8 @@ def wheel(directory: Path, name: str, platform: str, requires: tuple[str, ...] =
         archive.writestr(member(f"{info}/RECORD"), record + f"{info}/RECORD,,\n")
 
 
-def generate(root: Path, fixed: bool) -> None:
+def generate(root: Path, *, dependencies: tuple[str, ...] | None) -> None:
+    """Use the supplied declarations on both platforms, or simulate a host-specific build."""
     root.mkdir(parents=True)
     (root / "dist").mkdir()
     (root / "support").mkdir()
@@ -65,9 +67,9 @@ def generate(root: Path, fixed: bool) -> None:
         encoding="utf-8",
         newline="\n",
     )
-    marked = tuple(f'{addon}==1.0; sys_platform == "{os_name}"' for os_name, _, _, addon in TARGETS)
     for _, tag, _, addon in TARGETS:
-        wheel(root / "dist", KERNEL, tag, marked if fixed else (f"{addon}==1.0",))
+        requires = (f"{addon}==1.0",) if dependencies is None else dependencies
+        wheel(root / "dist", KERNEL, tag, requires)
         wheel(root / "support", addon, "any")
 
 
@@ -90,6 +92,7 @@ def replay(root: Path, uv: str, scratch: Path) -> int:
 
     # Never inherit settings such as UV_PROJECT_ENVIRONMENT or VIRTUAL_ENV.
     env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}
+    env.update(TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
     version = run("--version").stdout.strip()
     if version.split()[:2] != ["uv", UV_VERSION]:
         raise SystemExit(f"Expected uv {UV_VERSION}, found {version}")
@@ -130,14 +133,17 @@ def main() -> None:
     with TemporaryDirectory() as tmp:
         scratch = Path(tmp).resolve()
         cases = scratch / "cases"
-        generate(cases / "broken", fixed=False)
-        generate(cases / "fixed", fixed=True)
+        marked = tuple(
+            f'{addon}==1.0; sys_platform == "{platform}"' for platform, _, _, addon in TARGETS
+        )
+        generate(cases / "broken", dependencies=None)
+        generate(cases / "fixed", dependencies=marked)
         if not args.fixtures_only:
             uv = shutil.which("uv")
             if not uv:
                 parser.error(f"install uv=={UV_VERSION} or use --fixtures-only")
             uv = os.path.abspath(uv)
-            print("Case    Target Installed             Required              uv pip check")
+            print(TABLE_HEADER)
             broken = replay(cases / "broken", uv, scratch)
             fixed = replay(cases / "fixed", uv, scratch)
             if (broken, fixed) != (1, 0):

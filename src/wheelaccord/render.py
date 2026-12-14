@@ -89,14 +89,15 @@ def html_report(reports: Iterable[Report]) -> str:
         raise InputError("No completed reports to display")
     if len({(r["project"], r["version"]) for r in data}) != len(data):
         raise InputError("Each release in an HTML report must have a unique project and version")
-    return _html(data)
+    return standalone_html(data)
 
 
-def _html(data: object, lock_note: str = "") -> str:
-    assets = files("wheelaccord").joinpath("viewer")
-    payload = json.dumps(data, separators=(",", ":"))
+def standalone_html(data: object, lock_note: str = "", *, finder: bool = False) -> str:
+    """Inline a hashed script and stylesheet, then insert the escaped JSON last."""
+    assets = files("wheelaccord").joinpath("finder" if finder else "viewer")
+    payload = json.dumps(data, separators=(",", ":"), sort_keys=finder)
     css = assets.joinpath("style.css").read_text(encoding="utf-8")
-    js = assets.joinpath("report.js").read_text(encoding="utf-8")
+    js = assets.joinpath("finder.js" if finder else "report.js").read_text(encoding="utf-8")
     return (
         assets.joinpath("index.html")
         .read_text(encoding="utf-8")
@@ -145,7 +146,7 @@ def lock_report(plan: LockPlan, reports: tuple[Report, ...] | None, fmt: str) ->
             raise InputError(
                 "Offline preview supports text, JSON or Markdown. Use --fetch for HTML."
             )
-        return _html(data, note)
+        return standalone_html(data, note)
     lines = [
         f"uv.lock  {status.upper()}  {len(releases)} selected PyPI releases / "
         f"{sum(len(r.wheels) for r in plan.releases)} locked wheels",

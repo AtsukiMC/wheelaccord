@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0
+
+* Open a [standalone wheel finder](docs/finder.md) in English or Japanese.
+  Check a name, a pip error or exact requirements against the offline
+  snapshot. Compare eight Python versions across six platform profiles,
+  review proposed changes and save a separate requirements file.
+* Use [`find`](docs/compatibility.md) for a live PyPI lookup, including a
+  nearby stable alternative if there is no match. [`pins`](docs/pins.md)
+  previews project names offline and writes a copy only after explicit
+  per-project approvals. Both commands can print JSON.
+* Build a custom offline page with `bundle --fetch` and public project
+  names, or use cached Simple API JSON with `bundle --index`.
+* [`fix`](docs/repair.md) proposes OS markers for local builds. Python
+  3.11+ can also write a matching project copy. A new
+  [offline experiment](examples/lock-replay/) rebuilds the wheels from
+  that copy and checks the resulting lock for Linux and Windows targets.
+* Existing comparison schemas and exit codes are unchanged.
+
 ## 0.2.0
 
 ### Check the wheels a lockfile actually lists

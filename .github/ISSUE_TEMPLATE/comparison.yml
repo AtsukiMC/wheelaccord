@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: Wheel Accord and Python versions
-      placeholder: "wheelaccord 0.2.0, CPython 3.12"
+      placeholder: "wheelaccord 0.3.0, CPython 3.12"
     validations:
       required: true
   - type: textarea
