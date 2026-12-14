@@ -32,7 +32,10 @@ class Dependency:
     def __str__(self) -> str:
         if self.marker is None:
             return self.requirement
-        return f"{self.requirement}; {self.marker}"
+        # packaging renders decoded literal backslashes verbatim. Keep a
+        # literal "\n" distinct from a newline when the result is read again.
+        marker = str(self.marker).replace("\\", "\\\\")
+        return f"{self.requirement}; {marker}"
 
 
 @dataclass(frozen=True)
@@ -47,9 +50,15 @@ def _specifiers(spec: SpecifierSet) -> str:
     values = set()
     for item in spec:
         version = item.version
-        if item.operator in ("==", "!=") and version.endswith(".*"):
+        if item.operator == "===":
+            # Arbitrary equality ignores case but preserves the version text,
+            # including leading and trailing zeros. 26.3 accepts an empty one.
+            if not version:
+                raise ValueError("Empty arbitrary equality version")
+            version = version.lower()
+        elif item.operator in ("==", "!=") and version.endswith(".*"):
             version = canonicalize_version(version[:-2], strip_trailing_zero=False) + ".*"
-        elif item.operator != "===":
+        else:
             version = canonicalize_version(version, strip_trailing_zero=item.operator != "~=")
         values.add(item.operator + version)
     return ",".join(sorted(values))
@@ -95,7 +104,7 @@ def _headers(data: bytes) -> dict[str, list[str]]:
             "requires",
         }:
             continue
-        value = re.sub(r"\r?\n(?=[ \t])", "", raw).strip()
+        value = re.sub(r"\r?\n(?=[ \t])", "", raw).strip(" \t")
         if (
             not value
             or len(value) > _MAX_FIELD_LENGTH
@@ -130,9 +139,12 @@ def parse_declarations(data: bytes, name: str, version: Version) -> Declarations
     try:
         python = None
         if "requires-python" in fields:
-            python = _specifiers(SpecifierSet(fields["requires-python"][0]))
-            if not python:
-                raise ValueError
+            value = fields["requires-python"][0]
+            # SpecifierSet discards empty clauses anywhere. Only a trailing
+            # comma is allowed by the dependency specifier grammar.
+            if not all(part.strip() for part in value.removesuffix(",").split(",")):
+                raise ValueError("Empty version clause")
+            python = _specifiers(SpecifierSet(value))
     except ValueError as exc:
         raise InputError("Invalid Requires-Python") from exc
     try:
