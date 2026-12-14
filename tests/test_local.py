@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from wheelaccord import local
@@ -48,10 +50,102 @@ class LocalTests(unittest.TestCase):
         results = read_wheels(iter([self.root, other]))
         self.assertEqual(results, [Artifact(other.name, CONTENT), Artifact(FILENAME, CONTENT)])
 
+    def test_recursive_scan_merges_nested_jobs_in_filename_order(self) -> None:
+        linux = self.root / ".linux" / "dist"
+        windows = self.root / "win"
+        linux.mkdir(parents=True)
+        windows.mkdir()
+        (windows / "empty").mkdir()
+        (windows / "demo_pkg-1.0.tar.gz").touch()
+        first = wheel(linux / FILENAME)
+        second = wheel(windows / self.other.name)
+        with self.assertRaisesRegex(InputError, "no wheels"):
+            read_wheels([self.root])
+        expected = [Artifact(second.name, CONTENT), Artifact(first.name, CONTENT)]
+        for paths in [[self.root], [linux, windows], [second, linux]]:
+            with self.subTest(paths=paths):
+                self.assertEqual(read_wheels(iter(paths), recursive=True), expected)
+        with self.assertRaisesRegex(InputError, "no wheels"):
+            read_wheels([linux, windows / "empty"], recursive=True)
+
+    def test_recursive_scan_does_not_drop_bad_or_duplicate_wheels(self) -> None:
+        nested = self.root / "job"
+        nested.mkdir()
+        wheel(self.path)
+        wheel(nested / FILENAME)
+        with self.assertRaisesRegex(InputError, "duplicate"):
+            read_wheels([self.root], recursive=True)
+        (nested / FILENAME).rename(nested / self.other.with_suffix(".WHL").name)
+        with self.assertRaisesRegex(InputError, "filename"):
+            read_wheels([self.root], recursive=True)
+
+    def test_unreadable_subdirectory_stops_the_whole_check(self) -> None:
+        nested = self.root / "job"
+        nested.mkdir()
+        wheel(self.path)
+        self.assertEqual(len(read_wheels([self.root])), 1)
+        with (
+            os.scandir(self.root) as entries,
+            patch.object(
+                os, "scandir", side_effect=[entries, PermissionError("unreadable job")]
+            ) as scan,
+        ):
+            with self.assertRaisesRegex(InputError, "unreadable job"):
+                read_wheels([self.root], recursive=True)
+            scan.assert_called_with(nested)
+
+    def test_recursive_scan_never_follows_links_or_windows_junctions(self) -> None:
+        # Simulate Windows reparse points even on POSIX, without symlink privileges.
+        link = Mock()
+        link.name = "link"
+        link.stat.return_value = SimpleNamespace(st_mode=stat.S_IFLNK)
+        junction = Mock()
+        junction.name = "junction"
+        junction.stat.return_value = SimpleNamespace(
+            st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+        with patch.object(os, "scandir") as scan:
+            scan.return_value.__enter__.return_value = [link, junction]
+            with self.assertRaisesRegex(InputError, "no wheels"):
+                read_wheels([self.root], recursive=True)
+            scan.assert_called_once_with(self.root)
+            for entry in [link, junction]:
+                entry.stat.assert_called_once_with(follow_symlinks=False)
+        with patch.object(Path, "lstat", return_value=link.stat.return_value):
+            with self.assertRaisesRegex(InputError, "no symlinks"):
+                read_wheels([self.path], recursive=True)
+
+    @patch.object(local, "_MAX_RECURSIVE_DEPTH", 2)
+    def test_recursive_depth_limit_counts_from_each_supplied_root(self) -> None:
+        level_two = self.root / "a" / "b"
+        level_two.mkdir(parents=True)
+        wheel(level_two / FILENAME)
+        self.assertEqual(len(read_wheels([self.root], recursive=True)), 1)
+        (level_two / "c").mkdir()
+        with self.assertRaisesRegex(InputError, "depth 2"):
+            read_wheels([self.root], recursive=True)
+        self.assertEqual(len(read_wheels([level_two], recursive=True)), 1)
+
+    @patch.object(local, "_MAX_RECURSIVE_ENTRIES", 3)
+    def test_recursive_entry_budget_spans_roots_and_counts_unrelated_files(self) -> None:
+        a, b = self.root / "a", self.root / "b"
+        a.mkdir()
+        b.mkdir()
+        wheel(a / FILENAME)
+        wheel(b / self.other.name)
+        (a / "other").touch()
+        self.assertEqual(len(read_wheels([a, b], recursive=True)), 2)
+        (b / "extra").touch()
+        with self.assertRaisesRegex(InputError, "3 entries"):
+            read_wheels([a, b], recursive=True)
+        self.assertEqual(len(read_wheels([a, b])), 2)
+
     def test_legacy_names_build_tags_and_normalized_versions(self) -> None:
         path = self.root / "Demo.Pkg-1.0-2-py2.py3-none-any.whl"
         wheel(path, member="demo_pkg-1.0.0.dist-info/METADATA")
         with ZipFile(path, "a") as archive:
+            archive.writestr("demo_pkg-1.0.0.dist-info/", b"")
+            archive.writestr("demo_pkg-1.0.0.dist-info/licenses/METADATA", b"ignored")
             archive.writestr("vendor/other-1.dist-info/METADATA", b"ignored")
         self.assertEqual(read_wheels([path]), [Artifact(path.name, CONTENT)])
 
@@ -115,6 +209,38 @@ class LocalTests(unittest.TestCase):
             archive.writestr(MEMBER, b"other")
         with self.assertRaisesRegex(InputError, "duplicate"):
             read_wheels([self.path])
+
+    def test_ambiguous_metadata_aliases_are_not_ignored(self) -> None:
+        for alias in (
+            "./" + MEMBER,
+            MEMBER.replace("/", "//"),
+            MEMBER.replace("/", "/./"),
+            MEMBER.lower(),
+            MEMBER + "/",
+            MEMBER + "/child",
+        ):
+            with self.subTest(alias=alias):
+                with ZipFile(wheel(self.path), "a") as archive:
+                    archive.writestr(alias, b"")
+                with self.assertRaisesRegex(InputError, "ambiguous"):
+                    read_wheels([self.path])
+
+        # Keep the literal backslash on disk even when creating this ZIP on Windows.
+        alternative = MEMBER.replace("/", "@")
+        with ZipFile(wheel(self.path), "a") as archive:
+            archive.writestr(alternative, b"")
+        self.path.write_bytes(
+            self.path.read_bytes().replace(alternative.encode(), MEMBER.replace("/", "\\").encode())
+        )
+        with self.assertRaisesRegex(InputError, "ambiguous"):
+            read_wheels([self.path])
+
+    def test_metadata_marked_as_a_dos_directory(self) -> None:
+        directory = ZipInfo(MEMBER)
+        directory.create_system = 0
+        directory.external_attr = stat.FILE_ATTRIBUTE_DIRECTORY
+        with self.assertRaisesRegex(InputError, "regular"):
+            read_wheels([wheel(self.path, member=directory)])
 
     def test_symlink_member(self) -> None:
         link = ZipInfo(MEMBER)
