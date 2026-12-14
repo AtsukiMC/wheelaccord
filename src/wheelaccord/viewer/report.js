@@ -23,6 +23,7 @@ function svg(tag, attrs) {
 }
 
 const pin = record => record.project + "==" + record.version;
+const fromAddress = () => reports.find(item => pin(item) === location.hash.slice(1)) || initial;
 const color = id => "var(--group-" + ((Number(id.slice(1)) - 1) % 6 + 1) + ")";
 const searchable = value => value.toLowerCase().replace(/[-_.]+/g, "-");
 
@@ -39,11 +40,7 @@ function showReleases() {
     if (item === report) button.setAttribute("aria-current", "true");
     button.append(node("code", pin(item)), node("span", item.wheel_count + " wheels"),
       node("strong", item.status === "agree" ? "Agree" : "Differ", item.status));
-    button.addEventListener("click", () => {
-      $("release-browser").close();
-      if (item !== report) location.hash = pin(item);
-      else $("title").focus({ preventScroll: true });
-    });
+    button.addEventListener("click", () => chooseRelease(item));
     list.append(button);
     count++;
   }
@@ -51,6 +48,22 @@ function showReleases() {
   $("release-list").replaceChildren(list);
   $("release-list").scrollTop = 0;
   $("release-count").textContent = count + " of " + reports.length + " releases";
+}
+
+function chooseRelease(item) {
+  $("release-browser").close();
+  if (item !== report) {
+    // Some browsers decline rapid history updates. The result and the
+    // download must still match the user's selection in this document.
+    showReport(item);
+    try {
+      location.hash = pin(item);
+    } catch (error) {
+      if (error.name !== "SecurityError") throw error;
+    }
+    $("history-note").hidden = fromAddress() === item;
+  }
+  $("title").focus({ preventScroll: true });
 }
 
 function setupBrowser() {
@@ -268,8 +281,8 @@ function showFiles() {
   $("file-count").textContent = count + " / " + report.wheel_count;
 }
 
-function showReport() {
-  report = reports.find(item => pin(item) === location.hash.slice(1)) || initial;
+function showReport(item) {
+  report = item;
   document.title = pin(report) + " · Wheel Accord";
   const equal = report.status === "agree";
   const pypi = report.source === "pypi";
@@ -314,8 +327,10 @@ if (locked) {
 }
 setupBrowser();
 window.addEventListener("hashchange", () => {
+  $("history-note").hidden = true;
+  if (fromAddress() === report) return;
   if ($("release-browser").open) $("release-browser").close();
-  showReport();
+  showReport(fromAddress());
   $("title").focus({ preventScroll: true });
 });
 $("changed").addEventListener("change", showMatrix);
@@ -332,4 +347,4 @@ $("save").addEventListener("click", () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 });
-showReport();
+showReport(fromAddress());

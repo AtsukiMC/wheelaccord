@@ -199,6 +199,18 @@ def exercise(browser: Browser, root: Path) -> None:
     expect(page.locator("#files details")).to_have_count(2)
     page.go_back()
     expect(page.locator("#verdict")).to_contain_text("Declarations differ.")
+    # An embed or navigation throttle can prevent a hashchange event. The
+    # selected release must be displayed even before the browser dispatches it.
+    selected = page.evaluate(
+        """() => {
+          document.getElementById('chooser').click();
+          document.querySelector('#release-list button:last-child').click();
+          return document.querySelector('h1').textContent;
+        }"""
+    )
+    if selected != "demo 1.1":
+        raise AssertionError("Release selection depends on a browser navigation")
+    expect(page.locator("#history-note")).to_be_hidden()
     exercise_lock(page, root)
     single = root / "single.html"
     single.write_text(html_report([second]), encoding="utf-8")
