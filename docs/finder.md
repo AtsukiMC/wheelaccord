@@ -1,6 +1,6 @@
 # Check wheels without installing Python
 
-[Download wheelaccord-finder.html](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.3.0/wheelaccord-finder.html).
+[Download wheelaccord-finder.html](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.3.1/wheelaccord-finder.html).
 Save the file and open it in a modern browser with JavaScript enabled.
 You can disconnect first. The page contains its scripts, styles and data.
 There is no upload, account, telemetry or background refresh.
@@ -36,9 +36,17 @@ replacement is inferred from an unknown entry.
 * Open or drop one UTF-8 requirements file. Use at most 200 distinct
   projects in 256 KiB, one per line. Supported pins include extras,
   ordinary whitespace and comments. Use numeric release versions with
-  optional epoch and `.postN`, such as `1!2.0.post1`. Ranges, pre-releases,
-  direct URLs, hash lines, nested files and conditional pins are outside
-  this tool's scope.
+  optional epoch and `.postN`, such as `1!2.0.post1`.
+* Try `numpy>=1.26,<2`. Each column searches the included stable releases
+  for a matching wheel. The arrow shows the newest match for the selected
+  column. A range with no known release gets a **?**. Use comma-separated
+  comparisons with `>=`, `<=`, `>`, `<`, `!=`, `==` or `~=`. Bare names still
+  check only the latest included stable release.
+* Unsupported lines (markers, URLs, wildcards, hashes, pre-releases and
+  continuations) are flagged by line number. Files named by `-r` and `-c`
+  are never opened or applied. Check them separately. A partial result
+  cannot be saved as a revised file. Duplicate names, invalid encodings
+  and oversized inputs stop the check. The CLI `pins` still needs exact pins.
 * **Save summary** exports plain text with the package names, versions,
   selected profile and results. Check it for private names before sharing.
   Use the table filter on longer lists to see only unmatched or unknown
@@ -85,14 +93,14 @@ wheelaccord bundle --index cache/index --as-of 2026-12-13 -o offline.html
 
 ## What is in the release download?
 
-The v0.3.0 finder reuses the 13 December 2026 UTC indexes of
-[1,000 sampled PyPI projects](../study/). It covers 974 projects with
-**83,289 stable releases**. The other 26 had no eligible stable release.
-The table excludes 121 historical releases with malformed wheel tags or
-Python constraints. It omits pre-release, local and withdrawn files.
-The 14,737 releases with zero matches across all 48 profiles include
-source-only or older releases. This is a dated sample, not a list of
-failed installations or a count of Wheel Accord users.
+The v0.3.1 finder combines the 13 December 2026 UTC indexes of
+[1,000 sampled PyPI projects](../study/) with 15 additional projects
+for chat applications and text processing collected on 14 December.
+**988 projects** have eligible data, covering **83,711 stable releases**.
+The table excludes malformed releases, pre-release, local and withdrawn files.
+The 14,912 releases with zero matches across all 48 profiles include
+source-only or older releases. This is a dated sample, not a count of
+failed installations or of Wheel Accord users.
 
 The embedded data maps each project to ordered `[version, mask]` pairs.
 Bit `targetIndex * 8 + pythonIndex` indicates a match in the corresponding

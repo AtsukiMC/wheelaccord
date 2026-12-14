@@ -98,6 +98,43 @@ def exercise_file(page: Page, root: Path) -> None:
         expect(page.locator("#results")).to_be_hidden()
 
 
+def exercise_mixed(page: Page, root: Path) -> None:
+    text = page.locator("#input")
+    text.fill("numpy[extra] >= 1.26.4, < 2  # keep\nrequests\n-c private.txt")
+    expect(page.locator("#verdict")).to_have_attribute("data-state", "unknown")
+    expect(page.locator("#rows tr")).to_have_count(2)
+    expect(page.locator("#warnings")).to_contain_text("Line 3")
+    expect(page.locator("#rows td.no.current")).to_have_count(1)
+    expect(page.locator("#change")).to_be_hidden()
+    expect(page.locator("#save")).to_be_hidden()
+    page.locator("#python").select_option("3.12")
+    expect(page.locator("#rows td.yes.current")).to_have_count(2)
+    expect(page.locator("#rows th").first).to_contain_text("→ 1.26.4")
+    page.locator("#ja").click()
+    expect(page.locator("#warnings")).to_contain_text("3 行目")
+    page.locator("#en").click()
+    report = download(page, "#report", root, "wheelaccord-summary.txt")
+    if b"private" in report or b"Line 3" not in report or b"1.26.4" not in report:
+        raise AssertionError("Partial report omitted the warning or included a path")
+    page.locator("#python").select_option("3.13")
+    text.fill("numpy==1.26.4\n-r another-file")
+    expect(page.locator("#save")).to_be_hidden()
+    expect(page.locator("#rows tr")).to_have_count(1)
+    text.fill("requests\nnumpy \\\n pandas\nprivate @ https://secret.invalid\nsix; extra=='t'")
+    expect(page.locator("#rows tr")).to_have_count(1)
+    expect(page.locator("#warnings")).not_to_contain_text("secret")
+    for spec in ("~=2.1.0,<=2.1.0", ">1.9,<=2.1", ">=1.26.4,!=1.26.4,<=2.1"):
+        text.fill("numpy" + spec)
+        expect(page.locator("#warnings")).to_be_hidden()
+        expect(page.locator("#rows th")).to_contain_text("→ 2.1.0")
+    for spec in (">=2.1.0,<2.1", ">=1!1", "==1.26.4,!=1.26.4"):
+        text.fill("numpy" + spec)
+        expect(page.locator("#rows td.unsure")).to_have_count(8)
+    text.fill("numpy>=1.26.4,<2")
+    expect(page.locator("#change")).to_be_visible()
+    expect(page.locator("#save")).to_be_hidden()
+
+
 def exercise_errors(page: Page, root: Path) -> None:
     text = page.locator("#input")
     log = (
@@ -113,7 +150,6 @@ def exercise_errors(page: Page, root: Path) -> None:
     if b"numpy==2.1.0" not in content or b"secret" in content:
         raise AssertionError("Summary omitted alternative or exposed the pasted log")
     for bad in (
-        "numpy==1.26.4\n-r another-file",
         "numpy==1.26.4\n" + log,
         "numpy==1.26.4 \\\n    --hash=sha256:secret",
         "# coding: latin-1\nnumpy==1.26.4",
@@ -165,6 +201,7 @@ def exercise(browser: Browser, root: Path, file: Path | None) -> None:
     page.keyboard.press("Enter")
     expect(page.locator("#python")).to_have_value("3.13")
     exercise_file(page, root)
+    exercise_mixed(page, root)
     exercise_errors(page, root)
     page.locator("#clear").click()
     expect(page.locator("#input")).to_be_focused()
