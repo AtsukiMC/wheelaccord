@@ -6,13 +6,13 @@ body:
     attributes:
       value: |
         This is a public report. Use a public example or small synthetic headers.
-        Omit tokens, direct URLs with credentials, private wheels and personal data.
+        Omit tokens, private wheels, raw lockfiles, URLs with credentials and personal data.
         For security-sensitive reports, follow [SECURITY.md](https://github.com/AtsukiMC/wheelaccord/security/policy).
   - type: input
     id: version
     attributes:
       label: Wheel Accord and Python versions
-      placeholder: "wheelaccord 0.1.0, CPython 3.12"
+      placeholder: "wheelaccord 0.2.0, CPython 3.12"
     validations:
       required: true
   - type: textarea

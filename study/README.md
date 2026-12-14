@@ -41,13 +41,15 @@ the choice of metadata changes what gets installed.
 
 ## Check the evidence offline
 
-Download both files from [v0.1.0](https://github.com/AtsukiMC/wheelaccord/releases/tag/v0.1.0)
-and verify them against `SHA256SUMS`.
+Download both files from [v0.2.0](https://github.com/AtsukiMC/wheelaccord/releases/tag/v0.2.0)
+and verify them against `SHA256SUMS`. This is a replay of the original
+[v0.1.0 snapshot](https://github.com/AtsukiMC/wheelaccord/releases/tag/v0.1.0)
+with a searchable viewer. The JSON Lines file is byte-identical.
 
-* [wheelaccord-study.jsonl](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.1.0/wheelaccord-study.jsonl)
+* [wheelaccord-study.jsonl](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.2.0/wheelaccord-study.jsonl)
   contains all 1,000 results in rank order. Each completed comparison
   includes the SHA-256 of the CLI's full JSON report.
-* [wheelaccord-study.html](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.1.0/wheelaccord-study.html)
+* [wheelaccord-study.html](https://github.com/AtsukiMC/wheelaccord/releases/download/v0.2.0/wheelaccord-study.html)
   contains the 213 comparisons, with differences listed first. Open it
   locally and select a release to inspect filenames, declarations, hashes
   and links to the underlying metadata.
