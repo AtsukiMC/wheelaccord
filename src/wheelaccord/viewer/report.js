@@ -141,8 +141,8 @@ function showExample() {
           "Other metadata and wheel contents can still differ."));
     } else {
       target.append(node("p", "The declarations differ."),
-        node("p", "The sampled environments did not expose a change. " +
-          "This does not establish equivalence. Review the differing fields."));
+        node("p", "No marker example is available. The sampled environments may not " +
+          "cover these wheels or reveal a change. Review the differing fields."));
     }
     return;
   }

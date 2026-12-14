@@ -57,9 +57,7 @@ def text_report(report: Report) -> str:
         for example in report.examples:
             lines.extend(_example(example))
     else:
-        lines.extend(
-            ["", "No difference found in sampled environments. Declarations still differ."]
-        )
+        lines.extend(["", "No marker example is available. Declarations still differ."])
 
     lines.extend(["", "Review the build inputs and use common environment markers where possible."])
     return "\n".join(lines) + "\n"

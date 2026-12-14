@@ -90,10 +90,14 @@ def compare(artifacts: Iterable[Artifact]) -> Report:
         if len(inputs) >= MAX_WHEELS:
             raise InputError(f"At most {MAX_WHEELS} wheels can be compared")
         inputs[artifact.filename] = artifact
-    if len(inputs) < 2:
+    if not inputs:
         raise InputError("Need at least two distinct wheels of the same release to compare")
 
     name, version, _ = parse_filename(min(inputs))
+    if len(inputs) == 1:
+        raise InputError(
+            f"Need at least two distinct wheels of {name}=={version} to compare, found only one"
+        )
     remote = inputs[min(inputs)].url is not None
     by_digest: dict[str, Declarations] = {}
     grouped: dict[Declarations, list[Wheel]] = defaultdict(list)

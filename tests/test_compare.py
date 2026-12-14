@@ -124,6 +124,20 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(report.examples[0].wheel, right.filename)
         self.assertFalse(report.examples[0].other_accepts_python)
 
+    def test_arbitrary_equality_does_not_trigger_integer_conversion_in_examples(self) -> None:
+        # The right hand side of === is opaque, even when it looks numeric.
+        for expression in ("===", ">=3,==="):
+            with self.subTest(expression=expression):
+                left = artifact(LINUX, "Requires-Python: " + expression + "1" * 5000)
+                report = compare([left, artifact(WINDOWS)])
+                self.assertEqual(report.status, "differ")
+                self.assertEqual(len(report.examples), 1)
+                self.assertFalse(report.examples[0].other_accepts_python)
+
+    def test_insufficient_input_identifies_the_release(self) -> None:
+        with self.assertRaisesRegex(InputError, r"demo-pkg==1\.0.*only one"):
+            compare([artifact(LINUX)])
+
     def test_compressed_tags_universal2_and_abi3_probe(self) -> None:
         a = artifact(
             "cp38-abi3-macosx_11_0_universal2",

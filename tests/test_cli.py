@@ -128,6 +128,17 @@ class CLITests(unittest.TestCase):
         )
         self.assertIn("Declarations still differ", self.invoke("check", str(self.root))[1])
 
+    def test_unsupported_tags_do_not_imply_a_sample_was_tested(self) -> None:
+        tag = "pp310-pypy310_pp73-win32"
+        with patch(
+            "wheelaccord.cli.read_wheels",
+            return_value=[artifact(tag), artifact("1-" + tag, "Requires-Dist: needed")],
+        ):
+            code, text, _ = self.invoke("check", ".")
+        self.assertEqual(code, 1)
+        self.assertIn("No marker example is available", text)
+        self.assertNotIn("No difference found", text)
+
     def test_markup_in_declaration_cannot_close_html_or_markdown_container(self) -> None:
         # Quoted marker strings may contain punctuation and markup.
         hostile = "Requires-Dist: pkg; os_name == '</script><script>alert(42)</script></pre>'"
