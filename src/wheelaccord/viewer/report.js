@@ -8,6 +8,8 @@ const differences = reports.filter(item => item.status === "differ");
 const initial = (locked && differences[0]) || reports[0];
 let report;
 let rows;
+let addressTimer;
+let lastSelection = -Infinity;
 
 function node(tag, text, className) {
   const item = document.createElement(tag);
@@ -53,17 +55,28 @@ function showReleases() {
 function chooseRelease(item) {
   $("release-browser").close();
   if (item !== report) {
-    // Some browsers decline rapid history updates. The result and the
-    // download must still match the user's selection in this document.
     showReport(item);
-    try {
-      location.hash = pin(item);
-    } catch (error) {
-      if (error.name !== "SecurityError") throw error;
-    }
-    $("history-note").hidden = fromAddress() === item;
+    // Group rapid selections into one history entry. Excessive navigation
+    // can also prevent browsers from starting a JSON download.
+    const now = performance.now();
+    clearTimeout(addressTimer);
+    if (now - lastSelection < 350) addressTimer = setTimeout(updateAddress, 350);
+    else updateAddress();
+    lastSelection = now;
   }
   $("title").focus({ preventScroll: true });
+}
+
+function updateAddress() {
+  try {
+    // Avoid queuing a hashchange for our own update. An older event could
+    // otherwise roll back a newer selection before it reaches the address.
+    const fragment = "#" + pin(report);
+    if (location.hash !== fragment) history.pushState(null, "", fragment);
+  } catch (error) {
+    if (error.name !== "SecurityError") throw error;
+  }
+  $("history-note").hidden = fromAddress() === report;
 }
 
 function setupBrowser() {
@@ -327,6 +340,7 @@ if (locked) {
 }
 setupBrowser();
 window.addEventListener("hashchange", () => {
+  clearTimeout(addressTimer);
   $("history-note").hidden = true;
   if (fromAddress() === report) return;
   if ($("release-browser").open) $("release-browser").close();

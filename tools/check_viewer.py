@@ -211,6 +211,18 @@ def exercise(browser: Browser, root: Path) -> None:
     if selected != "demo 1.1":
         raise AssertionError("Release selection depends on a browser navigation")
     expect(page.locator("#history-note")).to_be_hidden()
+    expect(page).to_have_url(report.as_uri() + "#demo==1.1")
+    page.evaluate(
+        """() => {
+          for (const index of [0, 1, 0]) {
+            document.getElementById('chooser').click();
+            document.getElementById('release-list').children[index].click();
+          }
+        }"""
+    )
+    expect(page.locator("h1")).to_have_text("demo 1.0")
+    expect(page).to_have_url(report.as_uri() + "#demo==1.0")
+    expect(page.locator("#history-note")).to_be_hidden()
     exercise_lock(page, root)
     single = root / "single.html"
     single.write_text(html_report([second]), encoding="utf-8")
