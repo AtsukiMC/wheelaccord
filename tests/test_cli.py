@@ -76,6 +76,20 @@ class CLITests(unittest.TestCase):
                 self.invoke(*args)
             self.assertEqual(exc.exception.code, 2)
 
+    def test_fix_previews_only_differing_local_wheels(self) -> None:
+        code, out, err = self.invoke("fix", str(self.root))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("differing local wheels", err)
+        wheel(self.win, data=artifact(WINDOWS, "Requires-Dist: windows").metadata)
+        code, out, err = self.invoke("fix", "-r", str(self.root))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Dry run", out)
+        self.assertIn("windows; sys_platform == 'win32'", out)
+        self.assertIn("dep; sys_platform == 'linux'", out)
+        output = self.root / "would-overwrite.toml"
+        self.assertEqual(self.invoke("fix", str(self.root), "-o", str(output))[0], 2)
+        self.assertFalse(output.exists())
+
     def test_empty_path_does_not_silently_select_the_current_directory(self) -> None:
         with patch("wheelaccord.cli.read_wheels") as read:
             for args in (

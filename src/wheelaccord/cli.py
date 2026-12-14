@@ -14,6 +14,7 @@ from .lockfile import compare_lock, read_lock
 from .model import InputError
 from .pypi import fetch_latest, fetch_release
 from .render import html_report, json_report, lock_report, markdown_report, text_report
+from .repair import repair
 
 
 def _path(value: str) -> Path:
@@ -26,22 +27,32 @@ def _path(value: str) -> Path:
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="wheelaccord",
-        description="Compare wheel dependency declarations within each Python release.",
-        epilog="Exit status: 0 agree or preview, 1 differ, 2 incomplete check or invalid input.",
+        description="Compare wheel dependency declarations and propose fixes for review.",
+        epilog="Exit status: 0 agree, preview or proposal, 1 differ, 2 incomplete or invalid.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
     check = commands.add_parser("check", help="inspect local wheels offline")
-    check.add_argument(
-        "paths",
-        type=_path,
-        nargs="+",
-        metavar="PATH",
-        help="wheel file or directory of wheels (immediate children by default)",
+    fix = commands.add_parser(
+        "fix", allow_abbrev=False, help="propose OS markers for differing local wheels"
     )
-    check.add_argument(
-        "-r", "--recursive", action="store_true", help="include wheels in nested directories"
+    for local in (check, fix):
+        local.add_argument(
+            "paths",
+            type=_path,
+            nargs="+",
+            metavar="PATH",
+            help="wheel file or directory of wheels (immediate children by default)",
+        )
+        local.add_argument(
+            "-r", "--recursive", action="store_true", help="include wheels in nested directories"
+        )
+    fix.add_argument(
+        "--project", type=_path, metavar="FILE", help="read a matching pyproject.toml (3.11+)"
+    )
+    fix.add_argument(
+        "-o", "--output", type=_path, metavar="FILE", help="write a review copy with --project"
     )
     pypi = commands.add_parser("pypi", help="read verified metadata from PyPI")
     pypi.add_argument(
@@ -129,6 +140,11 @@ def _write(content: str, path: Path | None) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
+        if args.command == "fix":
+            inputs = read_wheels(args.paths, recursive=args.recursive)
+            proposal = repair(compare(inputs), project=args.project, output=args.output)
+            _write(proposal, None)
+            return 0
         fmt = _output_format(args.output, args.format)
         if args.command == "lock":
             plan = read_lock(args.path, only=args.only)
