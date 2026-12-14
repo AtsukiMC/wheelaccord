@@ -76,6 +76,22 @@ class CLITests(unittest.TestCase):
                 self.invoke(*args)
             self.assertEqual(exc.exception.code, 2)
 
+    def test_empty_path_does_not_silently_select_the_current_directory(self) -> None:
+        with patch("wheelaccord.cli.read_wheels") as read:
+            for args in (
+                ["check", ""],
+                ["check", "--recursive", str(self.root), ""],
+                ["check", str(self.root), "-o", ""],
+                ["lock", "", "--preview"],
+            ):
+                with self.subTest(args=args), self.assertRaises(SystemExit) as error:
+                    self.invoke(*args)
+                self.assertEqual(error.exception.code, 2)
+            read.assert_not_called()
+            read.return_value = [artifact(LINUX), artifact(WINDOWS)]
+            self.assertEqual(self.invoke("check", "-r", ".")[0], 0)
+            read.assert_called_once_with([Path(".")], recursive=True)
+
     def test_redirected_stdout_failure_has_documented_exit_code(self) -> None:
         reader, writer = os.pipe()
         os.close(reader)

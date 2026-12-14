@@ -16,6 +16,13 @@ from .pypi import fetch_latest, fetch_release
 from .render import html_report, json_report, lock_report, markdown_report, text_report
 
 
+def _path(value: str) -> Path:
+    # An unset shell variable must never turn into a scan of the working tree.
+    if not value:
+        raise argparse.ArgumentTypeError("expected a non-empty path")
+    return Path(value)
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="wheelaccord",
@@ -28,7 +35,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     check = commands.add_parser("check", help="inspect local wheels offline")
     check.add_argument(
         "paths",
-        type=Path,
+        type=_path,
         nargs="+",
         metavar="PATH",
         help="wheel file or directory of wheels (immediate children by default)",
@@ -46,9 +53,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "lock",
         allow_abbrev=False,
         help="inspect multi-wheel PyPI dependencies in uv.lock (Python 3.11+)",
+        description="Inspect public PyPI wheel sets in uv.lock with Python 3.11 or later.",
+        epilog=(
+            "Preview supports text, JSON and Markdown. HTML requires --fetch. "
+            "Use --only to limit which projects are sent to PyPI (25 releases per fetch)."
+        ),
     )
     lock.add_argument(
-        "path", nargs="?", type=Path, default=Path("uv.lock"), help="default: uv.lock"
+        "path", nargs="?", type=_path, default=Path("uv.lock"), help="default: uv.lock"
     )
     mode = lock.add_mutually_exclusive_group(required=True)
     mode.add_argument(
@@ -70,7 +82,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         command.add_argument(
             "-o",
             "--output",
-            type=Path,
+            type=_path,
             metavar="FILE",
             help="write to a new file instead of standard output",
         )

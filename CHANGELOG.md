@@ -29,6 +29,8 @@
 * Reject ambiguous metadata paths and malformed or empty specifiers.
   Preserve significant marker literals and handle arbitrary equality
   without treating its operand as an ordinary version.
+* Reject an empty path argument before it can select the current
+  directory. Use `.` to check the working directory explicitly.
 * Distinguish insufficient input, a difference without an illustrative
   environment, and a failed output stream from an agreement.
 * Validate wheel tags, source distribution contents and standalone
