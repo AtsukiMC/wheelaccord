@@ -39,7 +39,7 @@ packages = ["src/wheelaccord"]
 include = [
   "/src", "/tests", "/examples", "/tools", "/study", "/docs",
   "/README.md", "/README.ja.md", "/CONTRIBUTING.md", "/SECURITY.md",
-  "/LICENSE", "/pyproject.toml",
+  "/LICENSE", "/pyproject.toml", "/action.yml", "/CHANGELOG.md",
 ]
 
 [tool.ruff]
