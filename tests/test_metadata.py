@@ -65,3 +65,28 @@ class MetadataTests(unittest.TestCase):
                 self.assertEqual(Requirement(str(dep)).marker, dep.marker)
         with self.assertRaises(InputError):
             declarations(r'Requires-Dist: pkg; platform_release == "a\n"')
+
+    def test_require_one_literal_and_one_metadata_variable_per_comparison(self) -> None:
+        for marker in (
+            "sys_platform in extras",
+            "sys_platform == os_name",
+            "'linux' == 'sys_platform'",
+            "'test' not in dependency_groups",
+            "os_name == 'nt' or ('a' in extras and sys_platform == 'win32')",
+        ):
+            with self.subTest(marker=marker), self.assertRaisesRegex(InputError, "Requires-Dist"):
+                declarations(f"Requires-Dist: pkg; {marker}")
+        for marker in (
+            "'nt' == os_name",
+            "os_name not in 'extras' and (sys_platform in 'dependency_groups' or extra == 'or')",
+            """platform_release == 'a" and os_name in extras'""",
+        ):
+            with self.subTest(marker=marker):
+                declarations(f"Requires-Dist: pkg; {marker}")
+
+    def test_redacted_direct_reference_with_marker_has_a_delimiter(self) -> None:
+        dep = declarations(
+            "Requires-Dist: pkg @ https://example.org/private ; sys_platform == 'darwin'"
+        ).requires_dist[0]
+        self.assertNotIn("private", str(dep))
+        self.assertEqual(Requirement(str(dep)).marker, dep.marker)

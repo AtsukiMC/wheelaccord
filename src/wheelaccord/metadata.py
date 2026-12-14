@@ -35,7 +35,8 @@ class Dependency:
         # packaging renders decoded literal backslashes verbatim. Keep a
         # literal "\n" distinct from a newline when the result is read again.
         marker = str(self.marker).replace("\\", "\\\\")
-        return f"{self.requirement}; {marker}"
+        separator = " ; " if " @ " in self.requirement else "; "
+        return self.requirement + separator + marker
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,22 @@ def _specifiers(spec: SpecifierSet) -> str:
 
 def _name(value: str) -> str:
     return canonicalize_name(value, validate=True)
+
+
+def _check_marker_operands(marker: Marker) -> None:
+    # packaging can treat a variable on the right as a literal when both
+    # operands are variables. Check its normalized spelling, where a quoted
+    # value never contains its delimiter, without accessing private parser nodes.
+    operands = [
+        token
+        for token in re.findall(r"""'[^']*'|"[^"]*"|\w+""", str(marker))
+        if token not in {"and", "or", "in", "not"}
+    ]
+    for left, right in zip(operands[::2], operands[1::2], strict=True):
+        if (left[0] in "'\"") == (right[0] in "'\""):
+            raise ValueError("Expected one variable and one literal in each comparison")
+        if {"extras", "dependency_groups"}.intersection((left, right)):
+            raise ValueError("Lock-only marker in Core Metadata")
 
 
 def _dependency(value: str) -> Dependency:
@@ -161,6 +178,7 @@ def parse_declarations(data: bytes, name: str, version: Version) -> Declarations
             if dep.marker is not None:
                 # Validate the Core Metadata context, including for identical
                 # wheels where no example will be needed.
+                _check_marker_operands(dep.marker)
                 dep.marker.evaluate(
                     environment=environment("3.12", "linux", "x86_64"), context="metadata"
                 )
