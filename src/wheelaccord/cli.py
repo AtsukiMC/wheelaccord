@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from . import __version__
 from .compare import compare
+from .compat import TARGETS, Compatibility, find
 from .local import read_wheels
 from .lockfile import compare_lock, read_lock
 from .model import InputError
+from .pins import review_pins
 from .pypi import fetch_latest, fetch_release
 from .render import html_report, json_report, lock_report, markdown_report, text_report
 from .repair import repair
@@ -27,11 +31,51 @@ def _path(value: str) -> Path:
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="wheelaccord",
-        description="Compare wheel dependency declarations and propose fixes for review.",
-        epilog="Exit status: 0 agree, preview or proposal, 1 differ, 2 incomplete or invalid.",
+        description="Find Python wheels, compare dependencies and prepare changes for review.",
+        epilog="Exit status: 0 match, preview or proposal, 1 mismatch, 2 incomplete or invalid.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    search = commands.add_parser(
+        "find", allow_abbrev=False, help="look up a wheel or a nearby release on PyPI"
+    )
+    search.add_argument("query", metavar="NAME[==VERSION]", help="a project name or exact pin")
+    search.add_argument("-f", "--format", choices=("text", "json"), help="default: text")
+    search.add_argument("-o", "--output", type=_path, metavar="FILE", help="write a new report")
+    _target_options(search)
+
+    pins = commands.add_parser(
+        "pins",
+        allow_abbrev=False,
+        help="check exact requirements and save approved version changes",
+        epilog="Use --preview before sharing project names. A fetch checks up to 25 projects.",
+    )
+    pins.add_argument(
+        "path",
+        nargs="?",
+        type=_path,
+        default=Path("requirements.txt"),
+        help="default: requirements.txt",
+    )
+    _target_options(pins)
+    pin_mode = pins.add_mutually_exclusive_group(required=True)
+    pin_mode.add_argument("--preview", action="store_true", help="preview names offline")
+    pin_mode.add_argument("--fetch", action="store_true", help="contact PyPI for selected projects")
+    pins.add_argument(
+        "--only", metavar="NAME", action="append", default=[], help="select a project (repeatable)"
+    )
+    pins.add_argument(
+        "--accept",
+        metavar="NAME==VERSION",
+        action="append",
+        default=[],
+        help="approve one current proposal per mismatch (requires -o)",
+    )
+    pins.add_argument("-o", "--output", type=_path, metavar="FILE", help="write new requirements")
+    pins.add_argument(
+        "-f", "--format", choices=("text", "json"), default="text", help="stdout format"
+    )
 
     check = commands.add_parser("check", help="inspect local wheels offline")
     fix = commands.add_parser(
@@ -100,6 +144,35 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _target_options(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--python", metavar="VERSION", help="CPython 3.8 to 3.15 (e.g. 3.13 means 3.13.0)"
+    )
+    command.add_argument("--target", choices=TARGETS, help="default: current platform")
+
+
+def _describe(result: Compatibility) -> str:
+    reasons = {
+        "match": "A compatible wheel is listed.",
+        "missing": "This version is absent from the index.",
+        "no-stable": "No non-yanked stable release is listed.",
+        "yanked": "The release has been withdrawn.",
+        "no-wheel": "No non-yanked wheels are listed for this release.",
+        "python": "Requires-Python excludes this interpreter for the available wheels.",
+        "tags": "No wheel tags match this interpreter and platform.",
+    }
+    lines = [
+        f"{result.pin or result.requested}  /  Python {result.python}  /  {result.target}",
+        reasons[result.status],
+    ]
+    if result.matches:
+        lines.append(f"Wheel: {result.matches[0]}")
+    elif result.replacement:
+        lines.extend([f"Review: {result.replacement}", f"Wheel: {result.replacement_wheel}"])
+    lines.append("Checked PyPI file tags and Requires-Python only. Test dependencies and runtime.")
+    return "\n".join(lines) + "\n"
+
+
 def _output_format(path: Path | None, selected: str | None) -> str:
     if path is None:
         return selected or "text"
@@ -146,6 +219,28 @@ def main(argv: list[str] | None = None) -> int:
             _write(proposal, None)
             return 0
         fmt = _output_format(args.output, args.format)
+        if args.command == "pins":
+            content, status = review_pins(
+                args.path,
+                only=args.only,
+                fetch=args.fetch,
+                python=args.python,
+                target=args.target,
+                accepted=args.accept,
+                output=args.output,
+                as_json=fmt == "json",
+            )
+            _write(content, None)
+            return status
+        if args.command == "find":
+            if fmt not in ("text", "json"):
+                raise InputError("find supports text and JSON reports")
+            result = find(args.query, python=args.python, target=args.target)
+            content = (
+                json.dumps(asdict(result), indent=2) + "\n" if fmt == "json" else _describe(result)
+            )
+            _write(content, args.output)
+            return int(result.status != "match")
         if args.command == "lock":
             plan = read_lock(args.path, only=args.only)
             reports = compare_lock(plan) if args.fetch else None

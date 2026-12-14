@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
 from time import monotonic
+from typing import Any
 from urllib.parse import unquote
 
 from packaging.utils import canonicalize_name
@@ -120,7 +121,9 @@ def _wheel(file: dict[str, object], filename: str) -> _Wheel:
     return _Wheel(filename, url, digest.lower())
 
 
-def _files(index: bytes, name: str) -> Iterator[tuple[str, dict[str, object]]]:
+def _project_data(index: bytes, name: str) -> dict[str, Any]:
+    if len(index) > _MAX_INDEX_BYTES:
+        raise InputError("PyPI project index exceeds 32 MiB")
     try:
         data = json.loads(index.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
@@ -134,10 +137,18 @@ def _files(index: bytes, name: str) -> Iterator[tuple[str, dict[str, object]]]:
     project = data.get("name")
     if not isinstance(project, str) or canonicalize_name(project) != name:
         raise InputError("PyPI returned a different project")
+    return data
 
+
+def _all_files(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, object]]]:
     for file in data["files"]:
         if not isinstance(file, dict) or not isinstance(filename := file.get("filename"), str):
             raise InputError("Missing PyPI filename")
+        yield filename, file
+
+
+def _files(index: bytes, name: str) -> Iterator[tuple[str, dict[str, object]]]:
+    for filename, file in _all_files(_project_data(index, name)):
         if filename.lower().endswith(".whl"):
             yield filename, file
 
