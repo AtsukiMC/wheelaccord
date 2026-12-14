@@ -1,7 +1,9 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const reports = JSON.parse($("data").textContent);
+const data = JSON.parse($("data").textContent);
+const locked = data.source === "uv.lock";
+const reports = locked ? data.reports : data;
 const palette = ["#14677c", "#bb4f24", "#70509a", "#387644", "#966c18", "#3e4c85"];
 let report;
 let rows;
@@ -202,7 +204,7 @@ function showReport() {
   document.title = pin(report) + " · Wheel Accord";
   const equal = report.status === "agree";
   const pypi = report.source === "pypi";
-  $("source").textContent = pypi ? "PyPI release" : "Local build";
+  $("source").textContent = locked ? "uv.lock · PyPI wheels" : pypi ? "PyPI release" : "Local build";
   $("title").replaceChildren(report.project + " ", node("span", report.version));
   $("verdict").replaceChildren(
     node("strong", equal ? "Declarations agree." : "Declarations differ.", report.status),
@@ -211,8 +213,9 @@ function showReport() {
   const hashes = new Set(report.groups.flatMap(group =>
     group.wheels.map(wheel => wheel.metadata_sha256))).size;
   const hashCount = hashes + " distinct METADATA hash" + (hashes > 1 ? "es" : "") + ". ";
-  $("note").textContent = hashCount + (pypi ?
-    "Non-yanked wheels on PyPI. One metadata file verified per advertised SHA-256." :
+  $("note").textContent = hashCount + (locked ?
+    "Only wheels in uv.lock. Wheel hashes matched the PyPI index. One metadata file verified per advertised SHA-256." :
+    pypi ? "Non-yanked wheels on PyPI. One metadata file verified per advertised SHA-256." :
     "Based on local files. No packages were installed or uploaded.");
   $("filter").hidden = equal;
   $("changed").checked = !equal;
@@ -242,10 +245,11 @@ $("example").addEventListener("change", showExample);
 $("group").addEventListener("change", showFiles);
 $("search").addEventListener("input", showFiles);
 $("save").addEventListener("click", () => {
-  const data = new Blob([JSON.stringify(report, null, 2) + "\n"], { type: "application/json" });
+  // A lock can cover only a subset of a PyPI release. Preserve its scope.
+  const download = new Blob([JSON.stringify(locked ? data : report, null, 2) + "\n"], { type: "application/json" });
   const link = node("a");
-  link.href = URL.createObjectURL(data);
-  link.download = report.project + "-" + report.version + ".wheelaccord.json";
+  link.href = URL.createObjectURL(download);
+  link.download = locked ? "uv.lock.wheelaccord.json" : report.project + "-" + report.version + ".wheelaccord.json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 });

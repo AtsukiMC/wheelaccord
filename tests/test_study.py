@@ -13,7 +13,7 @@ from packaging.version import Version
 from study.measure import measure, select
 from study.summarize import summarize, verify_reports
 from wheelaccord.model import InputError
-from wheelaccord.render import html_report
+from wheelaccord.render import html_report, json_report
 
 from .test_pypi import CONTENT, FILENAME, OTHER, index, wheel
 
@@ -68,10 +68,14 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(result["groups"], 1)
             rows = [{"project": "demo-pkg", **result}]
             verify_reports(rows, html_report(reports))
-            with self.assertRaisesRegex(ValueError, "Missing reports"):
-                verify_reports(rows, html_report([]))
-            with self.assertRaisesRegex(ValueError, "repeated report"):
-                verify_reports(rows, html_report(reports * 2))
+            for count, message in [(0, "Missing reports"), (2, "repeated report")]:
+                with self.subTest(count=count):
+                    with self.assertRaises(InputError):
+                        html_report(reports * count)
+                    payload = json.dumps([json.loads(json_report(reports[0]))] * count)
+                    malformed = f'<script id="data" type="application/json">{payload}</script>'
+                    with self.assertRaisesRegex(ValueError, message):
+                        verify_reports(rows, malformed)
             with self.assertRaisesRegex(ValueError, "Report mismatch"):
                 verify_reports(rows, html_report(reports).replace(FILENAME, "changed.whl"))
             with self.assertRaisesRegex(ValueError, "Report mismatch"):

@@ -10,16 +10,17 @@ from pathlib import Path
 from . import __version__
 from .compare import compare
 from .local import read_wheels
+from .lockfile import compare_lock, read_lock
 from .model import InputError
 from .pypi import fetch_latest, fetch_release
-from .render import html_report, json_report, markdown_report, text_report
+from .render import html_report, json_report, lock_report, markdown_report, text_report
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="wheelaccord",
-        description="Compare dependency declarations in wheels of one Python release.",
-        epilog="Exit status: 0 agree, 1 differ, 2 incomplete check or invalid input.",
+        description="Compare wheel dependency declarations within each Python release.",
+        epilog="Exit status: 0 agree or preview, 1 differ, 2 incomplete check or invalid input.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -41,7 +42,25 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         metavar="NAME[==VERSION]",
         help="an exact pin, or a name for the highest stable release with a non-yanked wheel",
     )
-    for command in (check, pypi):
+    lock = commands.add_parser(
+        "lock",
+        allow_abbrev=False,
+        help="inspect multi-wheel PyPI dependencies in uv.lock (Python 3.11+)",
+    )
+    lock.add_argument(
+        "path", nargs="?", type=Path, default=Path("uv.lock"), help="default: uv.lock"
+    )
+    mode = lock.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--preview", action="store_true", help="list the selection offline, without a verdict"
+    )
+    mode.add_argument(
+        "--fetch", action="store_true", help="contact PyPI to compare selected locked wheels"
+    )
+    lock.add_argument(
+        "--only", metavar="NAME", action="append", default=[], help="select a project (repeatable)"
+    )
+    for command in (check, pypi, lock):
         command.add_argument(
             "-f",
             "--format",
@@ -99,6 +118,11 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
         fmt = _output_format(args.output, args.format)
+        if args.command == "lock":
+            plan = read_lock(args.path, only=args.only)
+            reports = compare_lock(plan) if args.fetch else None
+            _write(lock_report(plan, reports, fmt), args.output)
+            return int(any(item.status == "differ" for item in reports or ()))
         if args.command == "check":
             inputs = read_wheels(args.paths, recursive=args.recursive)
         else:

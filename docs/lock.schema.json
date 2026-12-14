@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wheel Accord uv.lock selection and results v1",
+  "type": "object",
+  "required": ["schema_version", "source", "status", "skipped", "releases", "reports"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "source": {"const": "uv.lock"},
+    "status": {"enum": ["preview", "agree", "differ"]},
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["other_sources", "too_few_wheels", "filtered"],
+      "properties": {
+        "other_sources": {"type": "integer", "minimum": 0},
+        "too_few_wheels": {"type": "integer", "minimum": 0},
+        "filtered": {"type": "integer", "minimum": 0}
+      }
+    },
+    "releases": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "required": ["pin", "wheel_count"],
+        "additionalProperties": false,
+        "properties": {
+          "pin": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*==[a-z0-9.!+-]+$"},
+          "wheel_count": {"type": "integer", "minimum": 2, "maximum": 512}
+        }
+      }
+    },
+    "reports": {
+      "type": "array",
+      "description": "Empty for previews. Otherwise reports[i] covers the locked wheels of releases[i]. Version spellings may be PEP 440 equivalent.",
+      "items": {
+        "$ref": "report.schema.json",
+        "properties": {"source": {"const": "pypi"}}
+      }
+    }
+  },
+  "if": {"properties": {"status": {"const": "preview"}}},
+  "then": {"properties": {"reports": {"maxItems": 0}}},
+  "else": {
+    "properties": {
+      "releases": {"minItems": 1, "maxItems": 25},
+      "reports": {"minItems": 1, "maxItems": 25}
+    },
+    "if": {"properties": {"status": {"const": "differ"}}},
+    "then": {"properties": {"reports": {"contains": {"properties": {"status": {"const": "differ"}}}}}},
+    "else": {"properties": {"reports": {"items": {"properties": {"status": {"const": "agree"}}}}}}
+  }
+}
