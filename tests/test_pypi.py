@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import traceback
 import unittest
 from email.message import Message
 from http.client import HTTPException
 from unittest.mock import Mock, patch
+
+from packaging.version import Version
 
 from wheelaccord import pypi
 from wheelaccord.model import Artifact, InputError
@@ -159,6 +162,190 @@ class PyPITests(unittest.TestCase):
                 pypi.fetch_release(pin)
         self.https.assert_not_called()
 
+    def test_parse_pin_is_strict_and_network_free(self):
+        self.assertEqual(pypi.parse_pin("Demo...PKG==0"), ("demo-pkg", Version("0")))
+        self.assertEqual(pypi.parse_pin("Demo_Pkg==1!2.0rc1"), ("demo-pkg", Version("1!2.0rc1")))
+        self.assertEqual(pypi.parse_pin("Demo.Pkg==1+GPU"), ("demo-pkg", Version("1+gpu")))
+        for text in ("", "Demo", "Demo==", "Demo==latest", "Demo==1.*", "demo==" + "1" * 513):
+            with self.subTest(text=text), self.assertRaisesRegex(InputError, "NAME==VERSION"):
+                pypi.parse_pin(text)
+        self.https.assert_not_called()
+
+    def test_bare_name_is_validated_before_network_access(self):
+        for name in (
+            "",
+            "a+",
+            "-x",
+            ".",
+            "name-",
+            "x\n",
+            "x y",
+            "numpy[extra]",
+            "Demo.Pkg==2",
+            "../other",
+            "numpy>=1",
+            "data@demo.invalid",
+            "K",
+            "a" * 513,
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(InputError, "project name"):
+                pypi.fetch_latest(name)
+        self.https.assert_not_called()
+
+    def test_latest_uses_version_order_across_all_non_yanked_wheels(self):
+        winning = [f.replace("1.0.0", "1.10.post2") for f in (FILENAME, OTHER)]
+        content = CONTENT.replace(b"1.0.0", b"1.10.post2")
+        files = [
+            {"filename": "demo_pkg-1.10-broken.whl"},
+            wheel(winning[1], content),
+            wheel(FILENAME.replace("1.0.0", "1.9")),
+            wheel(winning[0], content),
+            wheel(FILENAME.replace("1.0.0", "1.11rc1")),
+            wheel(FILENAME.replace("1.0.0", "3.0.dev1")),
+            {"filename": "demo_pkg-5.0.tar.gz"},
+            {**wheel(FILENAME.replace("1.0.0", "3.0")), "yanked": "missing files"},
+            {**wheel(FILENAME.replace("1.0.0", "4.0")), "yanked": True},
+            {**wheel(FILENAME.replace("1.0.0", "5.0")), "yanked": ""},
+        ]
+        for ordered in (files, reversed(files)):
+            self.urls.clear()
+            self.serve({**index(*ordered), "versions": ["5.0", "6.0"]})
+            url = ORIGIN + winning[0] + ".metadata"
+            self.responses[url] = Response(content)
+            self.assertEqual(
+                pypi.fetch_latest("Demo.PKG"),
+                [Artifact(f, content, ORIGIN + f) for f in winning],
+            )
+            self.assertEqual(self.urls, [INDEX_URL, url])
+
+    def test_latest_includes_single_wheel_and_uses_epochs(self):
+        # The comparison layer must see the singleton, never a previous pair.
+        filename = FILENAME.replace("1.0.0", "1!0")
+        content = CONTENT.replace(b"1.0.0", b"1!0")
+        self.serve(index(wheel(FILENAME), wheel(OTHER), wheel(filename, content)))
+        self.responses[ORIGIN + filename + ".metadata"] = Response(content)
+        with patch.object(pypi, "MAX_WHEELS", 1):
+            self.assertEqual(
+                pypi.fetch_latest("demo_pkg"), [Artifact(filename, content, ORIGIN + filename)]
+            )
+        self.assertEqual(self.urls, [INDEX_URL, ORIGIN + filename + ".metadata"])
+
+    def test_latest_never_substitutes_an_older_release(self):
+        filename = FILENAME.replace("1.0.0", "2")
+        for entries in (
+            [wheel("demo_pkg-2-invalid.whl")],
+            [wheel("demo_pkg-unknown-py3-none-any.whl")],
+            [wheel("wrong-2-py3-none-any.whl")],
+            [wheel(filename), wheel(filename)],
+            [{"filename": filename}],
+            [{**wheel(filename), "yanked": None}],
+        ):
+            with self.subTest(entries=entries), self.assertRaises(InputError):
+                self.serve(index(wheel(), wheel(OTHER), *entries))
+                pypi.fetch_latest("demo-pkg")
+        self.assertEqual(set(self.urls), {INDEX_URL})
+        self.serve(index(wheel(), wheel(OTHER), wheel(filename)))
+        self.responses[ORIGIN + filename + ".metadata"] = Response(b"corrupt")
+        with self.assertRaisesRegex(InputError, "SHA-256"):
+            pypi.fetch_latest("demo-pkg")
+        self.assertEqual(self.urls[-1], ORIGIN + filename + ".metadata")
+
+    def test_no_stable_wheels_and_explicit_prerelease(self):
+        filename = FILENAME.replace("1.0.0", "2rc1")
+        content = CONTENT.replace(b"1.0.0", b"2rc1")
+        data = index(wheel(filename, content), {**wheel(), "yanked": True})
+        self.serve(data)
+        with self.assertRaisesRegex(InputError, "stable.*demo-pkg"):
+            pypi.fetch_latest("demo-pkg")
+        self.serve(data)
+        with self.assertRaisesRegex(InputError, "demo-pkg==1.0"):
+            pypi.fetch_release(PIN)
+        self.assertEqual(self.urls, [INDEX_URL, INDEX_URL])
+        self.serve(data)
+        self.responses[ORIGIN + filename + ".metadata"] = Response(content)
+        self.assertEqual(pypi.fetch_release("demo-pkg==2rc1")[0].filename, filename)
+
+    def test_unrelated_old_file_does_not_block_exact_or_latest(self):
+        obsolete = {"filename": "demo_pkg-0.5-broken.whl", "yanked": None}
+        for fetch, selector in ((pypi.fetch_release, PIN), (pypi.fetch_latest, "demo-pkg")):
+            with self.subTest(selector=selector):
+                self.serve(index(obsolete, wheel()))
+                self.responses[ORIGIN + FILENAME + ".metadata"] = Response(CONTENT)
+                self.assertEqual(fetch(selector)[0].filename, FILENAME)
+
+    def test_locked_uses_only_named_wheels_and_verifies_shared_metadata_once(self):
+        locked = {OTHER: "a" * 64, FILENAME: "b" * 64}
+        self.serve(
+            index(
+                {**wheel(OTHER), "hashes": {"sha256": locked[OTHER].upper()}},
+                {"filename": "demo_pkg-1.0-py3-none-any.whl"},
+                {"filename": "demo_pkg-unknown-invalid.whl"},
+                {**wheel(), "hashes": {"sha256": locked[FILENAME]}},
+            )
+        )
+        self.responses[ORIGIN + FILENAME + ".metadata"] = Response(CONTENT)
+        self.assertEqual(
+            pypi.fetch_locked(PIN, locked),
+            [Artifact(f, CONTENT, ORIGIN + f) for f in (FILENAME, OTHER)],
+        )
+        self.assertEqual(self.urls, [INDEX_URL, ORIGIN + FILENAME + ".metadata"])
+
+    def test_invalid_lock_input_is_rejected_before_network_access(self):
+        class DuplicateItems(dict):
+            def items(self):
+                return list(super().items()) * 2
+
+        digest = "b" * 64
+        for invalid in (
+            None,
+            [],
+            {},
+            {None: digest},
+            {"https://user:private@example.org/" + FILENAME: digest},
+            {FILENAME.replace("demo_pkg", "another"): digest},
+            {FILENAME.replace("1.0.0", "1.0.0+cpu"): digest},
+            {FILENAME: digest.upper()},
+            {FILENAME: "sha256:" + digest},
+            {FILENAME: "private"},
+            {FILENAME: None},
+            DuplicateItems({FILENAME: digest}),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(InputError) as exc:
+                pypi.fetch_locked(PIN, invalid)
+            self.assertNotIn("private", "".join(traceback.format_exception(exc.exception)))
+        with patch.object(pypi, "MAX_WHEELS", 1), self.assertRaises(InputError):
+            pypi.fetch_locked(PIN, {FILENAME: digest, OTHER: digest})
+        self.https.assert_not_called()
+
+    def test_locked_checks_every_archive_digest_before_requesting_sidecars(self):
+        locked = {FILENAME: "a" * 64, OTHER: "b" * 64}
+        first = {**wheel(), "hashes": {"sha256": locked[FILENAME]}}
+        second = {**wheel(OTHER), "hashes": {"sha256": locked[OTHER]}}
+        for entries, reason in (
+            ([], "missing"),
+            ([second, second], "Duplicate"),
+            ([{**second, "yanked": True}], "yanked"),
+            ([{**second, "yanked": ""}], "yanked"),
+            ([{**second, "yanked": None}], "yanked"),
+            ([{**second, "hashes": None}], "archive SHA-256"),
+            ([{**second, "hashes": {"md5": "0" * 32}}], "archive SHA-256"),
+            ([{**second, "hashes": first["hashes"]}], "archive SHA-256"),
+            ([{**second, "core-metadata": False}], "Core Metadata SHA-256"),
+            ([{**second, "url": "https://example.org/private.whl"}], "URL"),
+        ):
+            with self.subTest(second=entries), self.assertRaisesRegex(InputError, reason):
+                self.serve(index(first, *entries))
+                pypi.fetch_locked(PIN, locked)
+        self.assertEqual(set(self.urls), {INDEX_URL})
+
+    def test_locked_checks_sidecar_digest_separately_from_archive(self):
+        digest = "a" * 64
+        self.serve(index({**wheel(), "hashes": {"sha256": digest}}))
+        self.responses[ORIGIN + FILENAME + ".metadata"] = Response(b"wrong metadata")
+        with self.assertRaisesRegex(InputError, "Core Metadata SHA-256"):
+            pypi.fetch_locked(PIN, {FILENAME: digest})
+        self.assertEqual(self.urls, [INDEX_URL, ORIGIN + FILENAME + ".metadata"])
+
     def test_malformed_or_empty_release_never_produces_partial_results(self):
         for data in (
             [],
@@ -275,6 +462,27 @@ class PyPITests(unittest.TestCase):
             with self.assertRaisesRegex(InputError, "timed out"):
                 pypi.fetch_release(PIN)
         self.assertTrue(self.responses[INDEX_URL].closed)
+
+    def test_oversized_content_length_rejected_before_reading(self):
+        self.serve(index(wheel()))
+        response = Response(CONTENT)
+        response.length = pypi.MAX_METADATA_BYTES + 1
+        self.responses[ORIGIN + FILENAME + ".metadata"] = response
+        with patch.object(response, "read1", side_effect=AssertionError("body read")):
+            with self.assertRaisesRegex(InputError, "exceeds"):
+                pypi.fetch_release(PIN)
+        self.assertTrue(response.closed)
+
+    def test_streamed_response_without_length_is_still_bounded(self):
+        self.serve(index(wheel()))
+        response = Response(CONTENT)
+        response.length = None
+        self.responses[ORIGIN + FILENAME + ".metadata"] = response
+        with (
+            patch.object(pypi, "MAX_METADATA_BYTES", len(CONTENT) - 1),
+            self.assertRaisesRegex(InputError, "exceeds"),
+        ):
+            pypi.fetch_release(PIN)
 
     def test_response_and_release_limits(self):
         for bound in ("_MAX_INDEX_BYTES", "MAX_METADATA_BYTES", "_MAX_UNIQUE_BYTES", "MAX_WHEELS"):
