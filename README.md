@@ -1,5 +1,7 @@
 # Wheel Accord
 
+[**Try the browser demo (no install required)**](https://atsukimc.github.io/wheelaccord/)
+
 [![CI](https://github.com/AtsukiMC/wheelaccord/actions/workflows/ci.yml/badge.svg)](https://github.com/AtsukiMC/wheelaccord/actions/workflows/ci.yml)
 [Download 0.3.1](https://github.com/AtsukiMC/wheelaccord/releases/tag/v0.3.1) ·
 [GitHub Action](#github-actions) · [uv.lock](docs/lockfile.md) · [Examples](examples/pypi/) · [日本語](README.ja.md)
